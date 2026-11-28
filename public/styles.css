@@ -97,10 +97,36 @@ input[type=range], .layers input { accent-color: var(--pine); }
 .air-label { position: absolute; z-index: 3; left: 50%; top: calc(100% - 1px); transform: translateX(-50%); background: #fffaf0; color: var(--flight-color); border: 1px solid var(--flight-color); border-radius: 3px; padding: 1px 3px; font: 800 9px/1.1 var(--mono); white-space: nowrap; pointer-events: none; }
 .station-icon { background: #e5f5f9; color: #163d58; border-color: #387891; }
 .air-symbol:focus { outline: 2px solid #17382d; border-radius: 50%; }
-.air-spray { pointer-events: none; --water: #238fff; position: absolute; width: 7px; height: 7px; top: 35%; left: calc(50% - 3px); color: var(--water); background: currentColor; box-shadow: -7px 8px currentColor, 7px 8px currentColor, 1px 15px currentColor, 13px 19px currentColor, -14px 19px currentColor, 0 23px currentColor; transform-origin: center; animation: disperse 1.5s ease-out infinite; }
-.air-spray.retardant { --water: #a80c3b; }
-@keyframes disperse { from { opacity: .95; transform: translateY(5px) scale(.5); } to { opacity: 0; transform: translateY(18px) scale(1.45); } }
-@media (prefers-reduced-motion: reduce) { .air-spray { animation: none; opacity: .72; } }
+.air-spray {
+  pointer-events: none;
+  --spray-color: #238fff;
+  --spray-cycle: 1.5s;
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  top: 35%;
+  left: calc(50% - 3px);
+  color: var(--spray-color);
+}
+.air-spray.retardant { --spray-color: #a80c3b; }
+.air-spray::before, .air-spray:not(.retardant)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  box-shadow: -7px 8px currentColor, 7px 8px currentColor, 1px 15px currentColor, 13px 19px currentColor, -14px 19px currentColor, 0 23px currentColor;
+  transform-origin: center;
+  animation: disperse var(--spray-cycle) ease-out infinite;
+}
+.air-spray:not(.retardant)::after { animation-delay: calc(var(--spray-cycle) / -2); }
+@keyframes disperse {
+  from { opacity: .95; transform: translateY(5px) scale(.5); }
+  to { opacity: 0; transform: translateY(18px) scale(1.45); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .air-spray::before { animation: none; opacity: .72; }
+  .air-spray:not(.retardant)::after { display: none; }
+}
 
 .map-key { z-index: 635; position: absolute; right: 12px; bottom: 27px; width: min(199px, calc(100% - 24px)); background: #fbfaf0f4; color: var(--pine); border: 1px solid #a5ad9a; border-radius: 4px; padding: 6px 9px; box-shadow: 0 2px 8px #182d2333; font-size: .72rem; }
 .map-key summary { font-weight: 750; cursor: pointer; }

@@ -7,6 +7,7 @@ const claremont = 'c255b5c1-9a81-49e1-b5dc-cce84cdfe61f';
 const daySeconds = 24 * 60 * 60;
 const maxTrackGap = 90;
 const lastFixWindow = 30;
+const waterProximityMiles = 0.5;
 const initial = { day: 22, second: 15 * 3600 + 33 * 60, selected: claremont, opsKind: 'ground' };
 const state = { ...initial, mode: 'archive', flight: null, live: null, playing: false, rate: 10 };
 const shown = {};
@@ -652,8 +653,11 @@ function flightPopup(track) {
       'https://registry.faa.gov/AircraftInquiry/Search/NNumberResult?NNumberTxt=' + track.registration.slice(1))] : []));
 }
 function showSpray(track) {
-  return track.kind !== 'live' && track.kind !== 'last' && shown.effects && track.perimeterMiles === 0 &&
-    (track.role === 'Scooper' || track.role === 'Large tanker');
+  if (!shown.effects || track.kind === 'live' || track.kind === 'last' || !Number.isFinite(track.perimeterMiles)) {
+    return false;
+  }
+  if (track.role === 'Scooper') return track.perimeterMiles <= waterProximityMiles;
+  return track.role === 'Large tanker' && track.perimeterMiles === 0;
 }
 function addAircraft(track) {
   const [, lon, lat] = track.point;
@@ -704,7 +708,8 @@ function moveAircraft(entry, track, details) {
     entry.heading = heading;
   }
   entry.marker.setOpacity(track.kind === 'last' ? .5 : 1);
-  entry.spray.hidden = !showSpray(track);
+  const hideSpray = !showSpray(track);
+  if (entry.spray.hidden !== hideSpray) entry.spray.hidden = hideSpray;
   if (track.kind !== 'live') {
     const first = prefix(track.points, state.second - 1200, pointTime);
     const weight = track.registration === state.flight ? 3.2 : 1.8;
