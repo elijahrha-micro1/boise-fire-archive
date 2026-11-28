@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: boise-fire-archive
+    runtime: node
+    plan: free
+    buildCommand: npm run check
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 24.22.3
