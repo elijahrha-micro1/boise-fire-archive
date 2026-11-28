@@ -74,9 +74,12 @@ function renderError(message) {
   E('mapProblem').hidden = false;
 }
 
-let map, region, archive, ops, days, fires, currentReport, closestSite;
+let map, region, placeLayer, archive, ops, days, fires, currentReport, closestSite;
 let opsChooserKey, displayedOps;
-let selectedMarker, archiveAir, airError, liveTimer, replayFrame;
+let archiveAir, airError, liveTimer, replayFrame;
+let mappedPerimeters = new Map();
+let laterPerimeters = new Map();
+let currentSurveys = new Map();
 let previousFrame = null;
 let lastDetailsFrame, indexedDay, dayTracks;
 const flightEntries = new Map();
@@ -87,11 +90,34 @@ const layers = {};
 const artwork = {
   Scooper: '<path fill="#123b54" d="M7 0h2v2h1v4h5v1h1v2h-6v4h3v2H9v1H7v-1H3v-2h3V9H0V7h1V6h5V2h1z"/><path fill="#f3fcff" d="M7 3h2v9H7zM2 7h12v1H2z"/><path fill="#5ebbec" d="M2 8h4v1H2zm8 0h4v1h-4zm-3 5h2v2H7z"/>',
   'Large tanker': '<path fill="#542133" d="M7 0h2v2h1v4h2v1h2v1h2v2h-5v2h2v2h1v2h-4v-1H6v1H2v-2h1v-2h2v-2H0V8h2V7h2V6h2V2h1z"/><path fill="#fff4e9" d="M7 3h2v10H7zM2 8h5v1H2zm7 0h5v1H9z"/><path fill="#b51e43" d="M3 9h4v1H3zm6 0h4v1H9z"/>',
-  'Heavy helicopter': '<path fill="#293d2a" d="M7 0h2v2h2v2h5v2h-5v4H9v3h3v2H5v-2h2v-3H5V6H0V4h5V2h2z"/><path fill="#edc277" d="M6 3h4v6H6z"/><path fill="#f5f7ea" d="M2 4h12v1H2zM7 10h2v4H7z"/>',
+  'Heavy helicopter': '<path fill="#211b3c" d="M6 0h4v1h2v5h4v3h-4v3h-2v2h3v2H3v-2h3v-2H4V9H0V6h4V1h2z"/><path fill="#efe9f6" d="M6 2h4v7H6zM7 10h2v4H7z"/><path fill="#69519f" d="M6 4h4v5H6zM2 7h12v1H2zM4 14h8v1H4z"/><path fill="#a6d8e6" d="M6 2h4v2H6z"/><path fill="#623c8f" d="M4 9h2v2H4zm6 0h2v2h-2z"/>',
+  'Single-engine tanker or scooper': '<path fill="#563910" d="M7 0h2v2h2v3h-1v2h5v1h1v3h-6v3h3v2H3v-2h3v-3H0V8h1V7h5V5H5V2h2z"/><path fill="#f3bd5f" d="M7 3h2v11H7zM2 8h12v2H2zM5 14h6v1H5z"/><path fill="#f7f3e4" d="M5 2h6v1H5zM7 5h2v2H7z"/>',
+  'Support aircraft': '<path fill="#184737" d="M7 0h2v2h1v4h2V5h2v2h2v3h-6v3h3v2H9v1H7v-1H3v-2h3v-3H0V7h2V5h2v1h2V2h1z"/><path fill="#e7efe2" d="M7 2h2v12H7zM2 8h12v1H2z"/><path fill="#70c5aa" d="M2 6h2v3H2zm10 0h2v3h-2zM5 13h6v1H5z"/>',
   crew: '<path fill="#243e30" d="M5 1h6v2h2v3h-2v3h2v5h-2v2H5v-2H3V9h2V6H3V3h2z"/><path fill="#f3b74b" d="M5 3h6v3H5zM5 9h6v4H5z"/><path fill="#f6d3a1" d="M6 6h4v2H6z"/>',
   engine: '<path fill="#613329" d="M1 3h9v2h3v2h2v6h-2v2h-3v-2H6v2H3v-2H0V5h1z"/><path fill="#db734a" d="M2 4h7v6H2zm8 2h2v1h2v3h-4z"/><path fill="#f9ddab" d="M2 7h7v1H2zm9 0h2v1h-2z"/>',
   generic: '<path fill="#283a31" d="M7 0h2v3h1v3h3v1h2v1h1v2h-6v3h3v2H9v1H7v-1H3v-2h3v-3H0V8h1V7h2V6h3V3h1z"/><path fill="#fff3dc" d="M7 3h2v11H7zM2 8h12v1H2z"/><path fill="#cb8642" d="M3 9h3v1H3zm7 0h3v1h-3z"/>'
 };
+const aircraftStyles = {
+  Scooper: { code: 'SCOOP', label: 'Water scooper', color: '#126ab5', size: 35 },
+  'Large tanker': { code: 'TANKER', label: 'Large airtanker', color: '#aa2343', size: 42 },
+  'Single-engine tanker or scooper': { code: 'AT-802', label: 'Single-engine tanker / scooper', color: '#986000', size: 26 },
+  'Heavy helicopter': { code: 'HELI', label: 'Heavy helicopter', color: '#61439b', size: 36 },
+  'Support aircraft': { code: 'SUPPORT', label: 'Support aircraft', color: '#287457', size: 25 }
+};
+const registeredTypes = new Map([['N406BT', 'Canadair CL-215T'], ['N418BT', 'Canadair CL-215T']]);
+function airStyle(role) {
+  return aircraftStyles[role] || { code: 'AIR', label: role, color: '#425047', size: 29 };
+}
+function renderAirKey() {
+  const elements = Object.entries(aircraftStyles).map(([role, style]) => {
+    const row = document.createElement('li');
+    row.innerHTML = sprite(role) + '<i aria-hidden="true" style="background:' + style.color + '"></i><span></span>';
+    row.querySelector('span').textContent = style.label;
+    return row;
+  });
+  E('airKey').append(...elements);
+}
+
 function sprite(role) {
   return '<svg class="pictogram" aria-hidden="true" viewBox="0 0 16 16">' + (artwork[role] || artwork.generic) + '</svg>';
 }
@@ -111,9 +137,9 @@ function choose(id, jump, zoom = true) {
     state.second = fire.discoveredAt && fire.discovery >= days[0] ?
       (Date.parse(fire.discoveredAt) - date(current()).getTime()) / 1000 - 6 * 3600 : 12 * 3600;
   }
-  if (zoom) map.setView([fire.location[1], fire.location[0]], Math.max(11, map.getZoom()));
   renderDirectory();
   refresh();
+  if (zoom) focusFire();
 }
 function initMap() {
   map = L.map('map', { minZoom: 6, maxZoom: 17, preferCanvas: true, zoomSnap: .5 });
@@ -132,84 +158,195 @@ function initMap() {
   });
   map.createPane('smoke'); map.getPane('smoke').style.zIndex = 310;
   map.createPane('operations'); map.getPane('operations').style.zIndex = 340;
+  map.createPane('fireExtent'); map.getPane('fireExtent').style.zIndex = 385;
   map.createPane('heat'); map.getPane('heat').style.zIndex = 410;
   map.createPane('trails'); map.getPane('trails').style.zIndex = 415;
+  map.createPane('places'); map.getPane('places').style.zIndex = 605;
   map.createPane('aviation'); map.getPane('aviation').style.zIndex = 625;
   L.control.scale({ metric: false, maxWidth: 120 }).addTo(map);
-  for (const name of ['incidents', 'hotspots', 'perimeters', 'later', 'smoke', 'wind', 'crews', 'operations', 'aircraft', 'trails']) {
+  for (const name of ['incidents', 'hotspots', 'perimeters', 'irHeat', 'later', 'smoke', 'wind', 'crews', 'operations', 'aircraft', 'trails']) {
     layers[name] = L.layerGroup().addTo(map);
   }
   region = L.geoJSON(archive.region, { interactive: false, style: { color: '#365d45', dashArray: '6 6', weight: 2, fill: false, opacity: .82 } }).addTo(map);
-  map.on('zoomend', renderHeat);
+  placeLayer = L.layerGroup().addTo(map);
+  drawPlaces();
+  map.on('zoomend', () => { renderHeat(); drawPlaces(); });
+}
+const regionalTowns = new Set(['Boise', 'Nampa', 'Caldwell', 'Meridian', 'Idaho City', 'Mountain Home',
+  'Horseshoe Bend', 'Emmett', 'Parma', 'Nyssa', 'Placerville', 'Garden Valley', 'Marsing']);
+function drawPlaces() {
+  placeLayer.clearLayers();
+  const zoom = map.getZoom();
+  for (const place of archive.places ?? []) {
+    const major = regionalTowns.has(place.name);
+    if (!major && (zoom < 11.5 || (!place.city && zoom < 12.5))) continue;
+    const label = document.createElement('span');
+    label.textContent = place.name;
+    const coords = place.name === 'Boise' ? archive.coverage.center : place.location;
+    L.marker([coords[1], coords[0]], { pane: 'places', interactive: false, keyboard: false,
+      icon: L.divIcon({ className: 'place-icon' + (major ? ' major' : ''), html: label, iconSize: [1, 1], iconAnchor: [0, 0] })
+    }).addTo(placeLayer);
+  }
 }
 function replayTimestamp() {
   return date(current()).getTime() + (state.second + 6 * 3600) * 1000;
+}
+function updateFireEvidence() {
+  const day = current();
+  const stamp = replayTimestamp();
+  mappedPerimeters = new Map();
+  laterPerimeters = new Map();
+  currentSurveys = new Map();
+  for (const shape of archive.perimeters.features) {
+    const meta = shape.properties;
+    const incident = fires.get(meta.id);
+    if (incident.discovery > day || Date.parse(incident.discoveredAt) > stamp) continue;
+    const when = Date.parse(meta.capturedAt);
+    const collection = when <= stamp ? mappedPerimeters : laterPerimeters;
+    const existing = collection.get(meta.id);
+    if (existing && !(when > existing.time)) continue;
+    collection.set(meta.id, {
+      time: when, shape, acres: meta.gisAcres, date: meta.captureDay,
+      url: archive.coverage.sources.perimeters, label: 'NIFC mapped perimeter'
+    });
+  }
+  for (const survey of archive.infrared ?? []) {
+    const time = Date.parse(survey.validFrom);
+    if (time > stamp) continue;
+    currentSurveys.set(survey.id, survey);
+    if ((mappedPerimeters.get(survey.id)?.time ?? 0) > time) continue;
+    mappedPerimeters.set(survey.id, {
+      time, shape: survey.perimeter, url: survey.url, acres: survey.acres,
+      scan: survey.precision === 'scan' ? survey.capturedAt : null, date: survey.fileDay,
+      label: 'Forest Service infrared perimeter'
+    });
+  }
+}
+function focusFire() {
+  const fire = fires.get(state.selected);
+  const evidence = mappedPerimeters.get(fire.id);
+  if (evidence) {
+    const square = L.geoJSON(evidence.shape).getBounds();
+    const extent = square.pad(.25);
+    if (fire.id === claremont) {
+      const [lon, lat] = archive.coverage.center;
+      extent.extend([lat, lon]);
+    }
+    for (const area of groundShift()?.workAreas || []) {
+      if (area.type === 'division') extent.extend([area.location[1], area.location[0]]);
+    }
+    map.fitBounds(extent, { padding: [32, 30], maxZoom: 13 });
+  } else {
+    map.setView([fire.location[1], fire.location[0]], Math.max(11, map.getZoom()));
+  }
+}
+function evidenceDate(evidence) {
+  if (!evidence.scan) return evidence.date ? displayDay(evidence.date) : 'Date unavailable';
+  const stamp = new Date(evidence.scan);
+  return shortDay.format(new Date(stamp.getTime() - 6 * 3600_000)) + ' · ' + boiseTime.format(stamp);
+}
+function drawFireExtents(records, later) {
+  for (const [id, evidence] of records) {
+    const incident = fires.get(id);
+    const selected = id === state.selected;
+    const color = later ? '#71594d' : '#ae3d1c';
+    if (selected && !later) L.geoJSON(evidence.shape, {
+      pane: 'fireExtent', interactive: false,
+      style: { stroke: true, color: '#fff6e9', weight: 6, opacity: .9, fill: false }
+    }).addTo(layers.perimeters);
+    L.geoJSON(evidence.shape, {
+      pane: 'fireExtent',
+      style: { color, weight: selected ? 3.3 : 1.8, fillColor: later ? '#aa8b72' : '#f87c42',
+        fillOpacity: later ? .15 : selected ? .36 : .27, dashArray: later ? '6 5' : undefined }
+    }).bindPopup(popup(incident.name, later ? 'Later footprint · ' + evidenceDate(evidence) :
+      evidence.label + ' · ' + evidenceDate(evidence), number(evidence.acres) + ' GIS acres',
+      sourceLink('Source geometry', evidence.url))).addTo(layers[later ? 'later' : 'perimeters']);
+  }
+}
+function drawInfraredHeat() {
+  const sinceHours = 36 * 3600_000;
+  for (const survey of currentSurveys.values()) {
+    if (replayTimestamp() - Date.parse(survey.capturedAt) > sinceHours || !survey.heat.features.length) continue;
+    L.geoJSON(survey.heat, {
+      pane: 'heat',
+      pointToLayer: (_, point) => L.circleMarker(point, {
+        pane: 'heat', radius: 2.4, color: '#66161e', weight: 1, fillColor: '#f6503b', fillOpacity: .92
+      }),
+      style: feature => ({
+        pane: 'heat', color: feature.properties.kind === 'intense' ? '#7b152e' : '#ad5200',
+        fillColor: feature.properties.kind === 'intense' ? '#cf2640' : '#f2ae48', weight: 1.3, fillOpacity: .67
+      }),
+      onEachFeature: (feature, layer) => layer.bindPopup(popup(
+        fires.get(survey.id).name + ' · ' + feature.properties.kind + ' infrared heat',
+        evidenceDate({ scan: survey.precision === 'scan' ? survey.capturedAt : null, date: survey.fileDay }),
+        sourceLink('USFS infrared survey', survey.url)))
+    }).addTo(layers.irHeat);
+  }
+}
+function groundShift() {
+  return ops.find(row => row.incident === state.selected && row.day === current() && row.kind === 'ground');
+}
+function drawWorkAreas(fire) {
+  const shift = groundShift();
+  for (const line of shift?.workLines || []) {
+    const color = line.type === 'uncontained' ? '#a71b2e' : line.type === 'proposed' ? '#5c721b' : '#235e62';
+    L.polyline(line.locations.map(([lon, lat]) => [lat, lon]), {
+      pane: 'fireExtent', color, weight: 3.2, dashArray: line.type === 'proposed' ? '7 5' : undefined
+    }).bindPopup(popup(line.name, 'Approximate trace from the published ' + displayDay(shift.day) + ' day-shift map.',
+      sourceLink('Original shift map', shift.source))).addTo(layers.crews);
+  }
+  for (const area of shift?.workAreas || []) {
+    const title = area.name;
+    const role = area.type === 'staging' ? 'engine' : area.type === 'helispot' ? 'Heavy helicopter' : 'crew';
+    const icon = L.divIcon({ className: 'work-symbol ' + area.type, iconSize: [25, 25], iconAnchor: [12, 12],
+      html: area.type === 'drop-point' ? '<span aria-hidden="true">DP</span>' : sprite(role) });
+    const marker = L.marker([area.location[1], area.location[0]], { icon, title, zIndexOffset: 110 });
+    const label = area.type === 'division' || area.type === 'staging';
+    marker.bindTooltip(title, { permanent: label, direction: 'right', className: 'work-label', offset: [9, 0] })
+      .bindPopup(popup(title, fire.name + ' · day shift ' + displayDay(shift.day),
+        area.type === 'division' ? 'Approximate division label position from the published shift map.' :
+          'Approximate site position digitized from the published shift map.',
+        sourceLink('Original shift map', shift.source))).addTo(layers.crews);
+  }
 }
 function renderStatic() {
   const day = current();
   const fire = fires.get(state.selected);
   const currentStamp = replayTimestamp();
   const active = archive.incidents.filter(item => item.discovery < day || item.discovery === day && (!item.discoveredAt || Date.parse(item.discoveredAt) <= currentStamp));
-  for (const group of ['incidents', 'perimeters', 'later', 'smoke', 'crews', 'operations']) layers[group].clearLayers();
-  selectedMarker = null;
+  for (const group of ['incidents', 'perimeters', 'irHeat', 'later', 'smoke', 'crews', 'operations']) layers[group].clearLayers();
   if (shown.incidents) for (const item of active) {
     const selected = item.id === state.selected;
-    const cls = 'fire-pin' + (selected ? ' selected' : Date.parse(item.outAt) <= currentStamp ? ' out' : '');
-    const size = selected ? 17 : 11;
+    const hasExtent = shown.perimeters && mappedPerimeters.has(item.id);
+    const cls = 'fire-pin' + (hasExtent ? ' footprint-origin' : selected ? ' selected' : Date.parse(item.outAt) <= currentStamp ? ' out' : '');
+    const size = hasExtent ? 7 : selected ? 17 : 11;
+    const title = hasExtent ? item.name + ' · reported origin' : item.name;
     const marker = L.marker([item.location[1], item.location[0]], {
       icon: L.divIcon({ className: cls, iconSize: [size, size], iconAnchor: [size / 2, size / 2] }),
-      title: item.name, alt: item.name, zIndexOffset: selected ? 180 : 0
+      title, alt: title
     }).on('click', () => choose(item.id, false, false));
-    marker.bindTooltip(item.name).addTo(layers.incidents);
-    if (selected) selectedMarker = marker;
+    marker.bindTooltip(title).addTo(layers.incidents);
   }
-  const dated = new Map();
-  const future = new Map();
-  for (const feature of archive.perimeters.features) {
-    const prop = feature.properties;
-    if (fires.get(prop.id).discovery > day || Date.parse(fires.get(prop.id).discoveredAt) > currentStamp) continue;
-    const target = prop.capturedAt && Date.parse(prop.capturedAt) <= currentStamp ? dated : future;
-    if (!target.has(prop.id) || target.get(prop.id).properties.capturedAt < prop.capturedAt) target.set(prop.id, feature);
-  }
-  function drawPerimeters(records, style, group) {
-    for (const feature of records.values()) {
-      const meta = feature.properties;
-      const incident = fires.get(meta.id);
-      L.geoJSON(feature, { style: { ...style, weight: incident.id === state.selected ? 2.5 : style.weight } })
-        .bindPopup(popup(incident.name, (group === 'later' ? 'Later footprint' : 'Mapped fire perimeter') +
-          (meta.captureDay ? ' · ' + displayDay(meta.captureDay) : ' · capture date unavailable'), number(meta.gisAcres) + ' GIS acres'))
-        .addTo(layers[group]);
-    }
-  }
-  if (shown.perimeters) drawPerimeters(dated, { color: '#a9372a', fillColor: '#b75535', fillOpacity: .23, weight: 1.5 }, 'perimeters');
-  if (shown.later) drawPerimeters(future, { color: '#81554c', fillColor: '#a68a61', fillOpacity: .13, dashArray: '5 5', weight: 1.5 }, 'later');
+  if (shown.perimeters) drawFireExtents(mappedPerimeters, false);
+  if (shown.later) drawFireExtents(laterPerimeters, true);
+  if (shown.irHeat) drawInfraredHeat();
+  if (shown.crews) drawWorkAreas(fire);
   if (shown.smoke) L.geoJSON(archive.smoke[day], {
     pane: 'smoke',
     style: feature => {
       const density = feature.properties.density?.toLowerCase();
-      return { color: '#604973', weight: 1, opacity: .62, fillOpacity: density === 'heavy' ? .38 : density === 'medium' ? .25 : .14 };
+      return { color: '#604973', weight: 1, opacity: .62, fillOpacity: density === 'heavy' ? .25 : density === 'medium' ? .17 : .10 };
     },
     onEachFeature: (feature, layer) => layer.bindPopup(popup(feature.properties.density + ' visible smoke',
       displayDay(day) + ' UTC composite', 'Satellite-observed plume extent.'))
   }).addTo(layers.smoke);
 
-  if (shown.crews && fire && currentReport && (currentReport.crews || currentReport.engines)) {
-    const icon = L.divIcon({
-      className: 'crew-icon', iconSize: [62, 26], iconAnchor: [-12, 32],
-      html: sprite('crew') + '<b>' + currentReport.crews + '</b>' + sprite('engine') + '<b>' + currentReport.engines + '</b>'
-    });
-    L.marker([fire.location[1], fire.location[0]], { icon, title: 'Reported crews and engines', zIndexOffset: 250 })
-      .bindPopup(popup('Reported ground resources', currentReport.crews + ' crews · ' + currentReport.engines + ' engines',
-        'Staffing totals anchored to the incident reference point.', sourceLink('Daily report', currentReport.url)))
-      .addTo(layers.crews);
-  }
   if (displayedOps) {
     L.imageOverlay(displayedOps.image, displayedOps.bounds, {
       pane: 'operations', opacity: .84, className: 'ops-overlay',
       alt: fire.name + ' ' + displayedOps.kind + ' operations map on ' + displayDay(day)
     }).addTo(layers.operations);
   }
-  selectedMarker?.setZIndexOffset(220);
 }
 function heatRecords() {
   const day = current();
@@ -250,6 +387,22 @@ function weather() {
       .bindPopup(popup(site.name + ' · modeled wind', number(speed) + ' mph from ' + cardinal(dir),
         'Arrow points downwind. Sample at ' + localClock(Math.floor(state.second / 3600) * 3600))).addTo(layers.wind);
   }
+  const seasonSecond = state.day * daySeconds + state.second;
+  const stationReadings = (archive.stations ?? []).flatMap(station => {
+    const row = station.observations[prefix(station.observations, seasonSecond, pointTime) - 1];
+    return row && seasonSecond - row[0] <= 90 * 60 ? [{ station, row }] : [];
+  });
+  if (shown.wind) for (const { station, row } of stationReadings) {
+    const [time, temperature, humidity, direction, speed] = row;
+    const icon = L.divIcon({ className: 'wind-icon station-icon', iconSize: [40, 40], iconAnchor: [20, 20],
+      html: '<span class="wind-arrow" style="transform:rotate(' + (Number.isFinite(direction) ? direction + 180 : 0) +
+        'deg)">' + (Number.isFinite(direction) && speed ? '↑' : '·') + '</span>' + number(speed) });
+    L.marker([station.location[1], station.location[0]], { icon, title: station.id + ' observed wind' })
+      .bindPopup(popup(station.name + ' · observed METAR',
+        localClock(time % daySeconds) + ' MDT · ' + number(temperature) + ' °F · ' + number(humidity) + '% RH',
+        number(speed) + ' mph' + (Number.isFinite(direction) && speed ? ' from ' + cardinal(direction) : ''),
+        sourceLink('IEM ASOS archive', 'https://mesonet.agron.iastate.edu/request/download.phtml'))).addTo(layers.wind);
+  }
   E('weatherSite').textContent = closestSite?.name ?? '';
   if (!closestSite) {
     E('weatherContent').replaceChildren(p('muted', 'No weather grid sample available.'));
@@ -262,6 +415,14 @@ function weather() {
     ' · Gusts ' + number(hourly.wind_gusts_10m[hour]) + ' mph';
   E('weatherContent').replaceChildren(p('weather-reading', reading), p('weather-reading', wind),
     p('detail-note', 'ECMWF IFS estimate at the nearest grid point.'));
+  const closestObservation = stationReadings.sort((a, b) =>
+    miles(...a.station.location, target) - miles(...b.station.location, target))[0];
+  if (closestObservation) {
+    const { station, row: [time, temperature, , direction, speed] } = closestObservation;
+    E('weatherContent').append(p('detail-note station-reading', station.id + ' observed · ' +
+      localClock(time % daySeconds) + ' · ' + number(temperature) + ' °F · ' + number(speed) + ' mph' +
+      (Number.isFinite(direction) && speed ? ' from ' + cardinal(direction) : '')));
+  }
 }
 function renderIncident() {
   const fire = fires.get(state.selected);
@@ -281,6 +442,19 @@ function renderIncident() {
     Date.parse(fire.containedAt) <= timestamp || currentReport?.contained === 100 ? 'Reported contained' :
     currentReport ? 'Daily incident report available' : 'Discovered ' + displayDay(fire.discovery);
   E('incidentStatus').textContent = status;
+  const extent = mappedPerimeters.get(fire.id);
+  E('fireExtentStatus').textContent = extent ? extent.label + ' · ' + evidenceDate(extent) +
+    ' · ' + number(extent.acres) + ' mapped acres' : 'No dated perimeter available for this replay time.';
+  E('fireExtentSource').hidden = !extent;
+  if (extent) {
+    E('fireExtentSource').href = extent.url;
+    E('fireExtentSource').textContent = extent.scan ? 'Source scan ↗' : 'Source geometry ↗';
+  }
+  E('nextSurvey').hidden = Boolean(extent) || !(archive.infrared ?? []).some(row => row.id === fire.id);
+  const shift = groundShift();
+  E('shiftCoverage').textContent = shift?.workAreas?.length ?
+    shift.workAreas.length + ' mapped locations · ' + displayDay(shift.day) + ' day shift' :
+    shift ? 'Original shift sheet available for this date.' : 'No published work-area map for this date.';
   if (currentReport) {
     E('staffSource').href = currentReport.url;
     const grid = document.createElement('div');
@@ -331,7 +505,7 @@ function syncOpsActions() {
   const selected = ops.find(row => row.image === E('opsSelect').value);
   if (!selected) return;
   E('opsOriginal').href = selected.source;
-  E('opsButton').textContent = displayedOps === selected ? 'Hide overlay' : 'Show on map';
+  E('opsButton').textContent = displayedOps === selected ? 'Hide reference sheet' : 'Show reference sheet';
 }
 function renderDirectory() {
   const query = E('incidentSearch').value.trim().toLowerCase();
@@ -372,7 +546,9 @@ function renderDay() {
   const smokeLabel = coverageSets.smoke.has(day) ? number(smoke) + ' smoke shapes' : 'Smoke archive unavailable';
   E('dailyCounts').textContent = number(launches) + ' fire discoveries · ' + number(heat) + ' heat detections · ' + smokeLabel;
   E('statusBanner').textContent = '50 mi from Boise · ' + archive.coverage.incidents + ' fire records';
-  E('mapLabel').textContent = displayedOps ? 'USGS TOPO + ' + displayDay(day).toUpperCase() + ' OPS' : 'USGS TOPO';
+  E('mapLabel').textContent = displayedOps ? 'USGS TOPO + ' + displayDay(day).toUpperCase() + ' OPS' :
+    groundShift()?.workAreas?.length && shown.crews ? 'USGS TOPO · ' + displayDay(day).toUpperCase() + ' DAY SHIFT' : 'USGS TOPO';
+  E('dropNote').hidden = !shown.effects;
 }
 function tracksForDay() {
   if (!archiveAir) return [];
@@ -418,6 +594,30 @@ function sampleTrack(points, time) {
   return { point, fix, end, kind: age ? 'estimated' : 'observed' };
 }
 
+function perimeterDistance(geometry, lon, lat) {
+  const polygons = geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
+  const xScale = 69.05 * Math.cos(lat * Math.PI / 180);
+  let closest = Infinity;
+  for (const polygon of polygons) {
+    let inside = false;
+    for (const ring of polygon) {
+      for (let i = 1; i < ring.length; i++) {
+        const [x0, y0] = ring[i - 1];
+        const [x1, y1] = ring[i];
+        if ((y0 > lat) !== (y1 > lat) && lon < x0 + (x1 - x0) * (lat - y0) / (y1 - y0)) inside = !inside;
+        const ax = (lon - x0) * xScale;
+        const ay = (lat - y0) * 69.05;
+        const dx = (x1 - x0) * xScale;
+        const dy = (y1 - y0) * 69.05;
+        const lengthSquared = dx * dx + dy * dy;
+        const fraction = lengthSquared ? Math.max(0, Math.min(1, (ax * dx + ay * dy) / lengthSquared)) : 0;
+        closest = Math.min(closest, (ax - dx * fraction) ** 2 + (ay - dy * fraction) ** 2);
+      }
+    }
+    if (inside) return 0;
+  }
+  return Math.sqrt(closest);
+}
 function visibleAircraft() {
   if (state.mode === 'live') return (state.live?.records || []).map(track => ({
     ...track, point: [0, track.lon, track.lat, track.altitude, track.heading, track.speed], kind: 'live'
@@ -427,12 +627,12 @@ function visibleAircraft() {
   return tracksForDay().flatMap(track => {
     const sample = sampleTrack(track.points, state.second);
     if (!sample) return [];
-    const nearby = incidentRelevant && miles(sample.point[1], sample.point[2], fire.location) <= 4;
-    return [{ ...track, ...sample, nearby }];
+    const [, lon, lat] = sample.point;
+    const geometry = mappedPerimeters.get(fire.id)?.shape.geometry;
+    const distance = incidentRelevant && geometry ? perimeterDistance(geometry, lon, lat) : null;
+    const nearby = incidentRelevant && (distance === null ? miles(lon, lat, fire.location) <= 4 : distance <= 2);
+    return [{ ...track, ...sample, nearby, perimeterMiles: distance }];
   });
-}
-function flightColor(role) {
-  return role === 'Scooper' ? '#1b6eac' : role === 'Large tanker' ? '#a52142' : '#315c47';
 }
 function flightPopup(track) {
   const [second, , , altitude, , speed] = track.point;
@@ -441,24 +641,31 @@ function flightPopup(track) {
   const stateLabel = track.kind === 'estimated' ? 'Estimated between fixes' :
     track.kind === 'last' ? 'Last fix before a tracking gap' : 'Observed fix';
   return popup(track.registration + ' · ' + track.role,
-    [track.model, track.operator, live ? track.callsign : track.callsigns.join(', ')].filter(Boolean).join(' · '),
+    [registeredTypes.get(track.registration) || track.model, track.operator, live ? track.callsign : track.callsigns.join(', ')].filter(Boolean).join(' · '),
     stateLabel + ' · ' + time,
     number(altitude) + ' ft barometric · ' + number(speed) + (track.kind === 'estimated' ? ' kt along leg' : ' kt reported'),
-    ...(track.nearby ? ['Within 4 mi of ' + fires.get(state.selected).name + '.'] : []),
-    ...(showSpray(track) ? ['Illustrative spray effect. No drop event documented here.'] : []));
+    ...(track.nearby ? [track.perimeterMiles === null ? 'Within 4 mi of the reported origin.' :
+      track.perimeterMiles === 0 ? 'Over the dated fire perimeter.' :
+        number(track.perimeterMiles) + ' mi from the dated fire perimeter.'] : []),
+    ...(showSpray(track) ? ['Illustrative spray effect. No drop event documented here.'] : []),
+    ...(registeredTypes.has(track.registration) ? [sourceLink('FAA aircraft record',
+      'https://registry.faa.gov/AircraftInquiry/Search/NNumberResult?NNumberTxt=' + track.registration.slice(1))] : []));
 }
 function showSpray(track) {
-  return track.kind !== 'live' && track.kind !== 'last' && shown.effects && track.nearby &&
+  return track.kind !== 'live' && track.kind !== 'last' && shown.effects && track.perimeterMiles === 0 &&
     (track.role === 'Scooper' || track.role === 'Large tanker');
 }
 function addAircraft(track) {
   const [, lon, lat] = track.point;
-  const icon = L.divIcon({ className: 'air-symbol', iconSize: [32, 32], iconAnchor: [16, 16],
-    html: '<div class="airframe">' + sprite(track.role) + '</div><div hidden class="air-spray' +
+  const style = airStyle(track.role);
+  const size = track.model === 'DC10' ? 49 : track.model === 'C130' ? 45 : style.size;
+  const icon = L.divIcon({ className: 'air-symbol', iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+    html: '<div class="airframe">' + sprite(track.role) + '</div><span class="air-label" style="--flight-color:' +
+      style.color + '">' + style.code + '</span><div hidden class="air-spray' +
       (track.role === 'Large tanker' ? ' retardant' : '') + '"></div>' });
   const marker = L.marker([lat, lon], { icon, pane: 'aviation', title: track.registration + ' · ' + track.role })
     .addTo(layers.aircraft);
-  const pathStyle = { pane: 'trails', color: flightColor(track.role), weight: 1.8, opacity: .8, interactive: false };
+  const pathStyle = { pane: 'trails', color: style.color, weight: 1.8, opacity: .8, interactive: false };
   const trail = L.polyline([], pathStyle).addTo(layers.trails);
   const leg = L.polyline([], { ...pathStyle, dashArray: '4 4' }).addTo(layers.trails);
   const button = document.createElement('button');
@@ -467,6 +674,7 @@ function addAircraft(track) {
   button.innerHTML = sprite(track.role) + '<span><strong></strong><small></small></span><span></span>';
   button.querySelector('strong').textContent = track.registration;
   const iconElement = marker.getElement();
+  iconElement.setAttribute('aria-label', track.registration + ' · ' + style.label);
   const entry = { marker, trail, leg, button, track, frame: iconElement.querySelector('.airframe'),
     spray: iconElement.querySelector('.air-spray'), role: button.querySelector('small'), altitude: button.lastElementChild };
   marker.bindPopup(() => flightPopup(entry.track), { autoPan: false });
@@ -521,7 +729,7 @@ function moveAircraft(entry, track, details) {
     entry.estimated = track.kind === 'estimated';
   }
   if (details) {
-    entry.role.textContent = track.role + (track.kind === 'last' ? ' · last fix' : track.nearby ? ' · near incident' : '');
+    entry.role.textContent = track.role + (track.kind === 'last' ? ' · last fix' : track.nearby ? (track.perimeterMiles === 0 ? ' · over perimeter' : ' · near fire') : '');
     entry.altitude.textContent = number(altitude) + ' ft';
     if (entry.marker.isPopupOpen()) entry.marker.getPopup().setContent(flightPopup(track));
   }
@@ -571,6 +779,7 @@ function renderFlights(details = true) {
 function refresh() {
   syncLayers();
   if (state.mode === 'archive') {
+    updateFireEvidence();
     renderOpsChooser();
     renderDay();
     renderIncident();
@@ -663,6 +872,8 @@ function setMode(mode) {
   E('archiveDetails').hidden = mode === 'live';
   E('incidentDirectory').hidden = mode === 'live';
   E('timeline').hidden = mode === 'live';
+  E('focusFire').hidden = mode === 'live';
+  E('fireKey').hidden = mode === 'live';
   E('liveFooter').hidden = mode !== 'live';
   E('layers').hidden = true;
   E('layerButton').ariaExpanded = 'false';
@@ -677,14 +888,27 @@ function setMode(mode) {
     liveTimer = setInterval(fetchLive, 300_000);
   } else {
     lastStaticKey = null;
-    const fire = fires.get(state.selected);
-    map.setView([fire.location[1], fire.location[0]], 10.5);
+    updateFireEvidence();
+    focusFire();
   }
   refresh();
 }
 function wireControls() {
   E('sourcesButton').addEventListener('click', () => E('sourceDialog').showModal());
   E('closeSources').addEventListener('click', () => E('sourceDialog').close());
+  E('focusFire').addEventListener('click', focusFire);
+  E('nextSurvey').addEventListener('click', () => {
+    const first = archive.infrared?.find(row => row.id === state.selected);
+    if (!first) return;
+    const localTime = new Date(Date.parse(first.validFrom) - 6 * 3600_000);
+    const day = days.indexOf(localTime.toISOString().slice(0, 10));
+    if (day < 0) return;
+    stopReplay();
+    state.day = day;
+    state.second = localTime.getUTCHours() * 3600 + localTime.getUTCMinutes() * 60 + localTime.getUTCSeconds();
+    refresh();
+    focusFire();
+  });
   E('areaButton').addEventListener('click', () => map.fitBounds(region.getBounds(), { padding: [18, 18] }));
   E('layerButton').addEventListener('click', () => {
     E('layers').hidden = !E('layers').hidden;
@@ -745,15 +969,15 @@ function wireControls() {
   E('resetReplay').addEventListener('click', () => {
     stopReplay();
     Object.assign(state, initial);
-    map.setView([43.667, -116.128], window.innerWidth < 641 ? 10 : 10.5);
     renderDirectory();
     refresh();
+    focusFire();
   });
 }
 async function main() {
   [archive, ops] = await Promise.all([
-    load('/data/archive.json'),
-    load('/data/ops-map.json?format=2').catch(error => {
+    load('/data/archive.json?fire=2'),
+    load('/data/ops-map.json?format=3').catch(error => {
       console.warn(error.message);
       return [];
     })
@@ -766,11 +990,14 @@ async function main() {
   coverageSets.smoke = new Set(archive.coverage.smokeArchiveDates);
   const coverage = archive.coverage;
   E('archiveSummary').textContent = coverage.incidents + ' wildfire records · ' + coverage.footprints + ' mapped footprints · ' +
-    coverage.matchedReports + ' matched daily staffing rows · ' + ops.length + ' day-shift maps. Snapshot built ' + fullDay.format(date(coverage.retrievedOn)) + '.';
+    coverage.matchedReports + ' matched daily staffing rows · ' + (archive.infrared?.length || 0) + ' Forest Service infrared surveys · ' + ops.filter(row => row.workAreas?.length).length + ' digitized shifts. Snapshot built ' + fullDay.format(date(coverage.retrievedOn)) + '.';
   initMap();
+  if (window.innerWidth < 641) E('mapKey').open = false;
   wireControls();
   renderDirectory();
+  renderAirKey();
   refresh();
+  focusFire();
   try {
     archiveAir = await load('/data/aircraft.json');
     E('archiveSummary').append(' The aviation archive contains ' + number(archiveAir.coverage.observations) +
