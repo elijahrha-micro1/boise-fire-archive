@@ -48,7 +48,7 @@
           <label><input type="checkbox" data-layer="smoke" checked> NOAA smoke extent</label>
           <label><input type="checkbox" data-layer="wind"> Wind samples</label>
           <label><input type="checkbox" data-layer="crews" checked> Staffing and engines</label>
-          <label><input type="checkbox" data-layer="operations"> Claremont operations sheet</label>
+          <label><input type="checkbox" data-layer="operations"> Dated operations maps</label>
           <label><input type="checkbox" data-layer="aircraft" checked> Aircraft and tracks</label>
           <label><input type="checkbox" data-layer="effects"> Illustrative water / retardant</label>
           <p class="layer-note">Spray animations are illustrations. Track positions come from ADS-B.</p>
@@ -62,6 +62,7 @@
             <div class="section-label">Incident record</div>
             <h2 id="incidentTitle">Claremont</h2>
             <p id="incidentSubtitle" class="incident-subtitle">Ada County, ID</p>
+            <p id="incidentStatus" class="incident-status"></p>
             <div class="fire-metrics">
               <div><span id="acreage">—</span><small id="acreLabel">Reported acres</small></div>
               <div><span id="containment">—</span><small>Containment</small></div>
@@ -70,7 +71,11 @@
           <section class="detail-block" aria-labelledby="staffTitle">
             <div class="detail-heading"><h3 id="staffTitle">Ground resources</h3><a id="staffSource" hidden target="_blank" rel="noopener">Daily report ↗</a></div>
             <div id="staffContent"></div>
-            <button id="opsButton" class="text-button" hidden>Show July 12 work areas ↗</button>
+            <div id="opsControls" class="ops-controls" hidden>
+              <label for="opsSelect">Official shift map</label>
+              <select id="opsSelect"></select>
+              <div class="ops-actions"><button id="opsButton" class="text-button">Show on map</button><a id="opsOriginal" target="_blank" rel="noopener">Original PDF ↗</a></div>
+            </div>
           </section>
           <section class="detail-block" aria-labelledby="weatherTitle">
             <div class="detail-heading"><h3 id="weatherTitle">Fire weather</h3><span id="weatherSite"></span></div>
@@ -110,7 +115,7 @@
       <div class="timeline-footer"><span id="dailyCounts">Loading daily records…</span><button id="resetReplay" class="text-button">Return to Claremont ↺</button></div>
     </section>
     <section id="liveFooter" class="timeline live-footer" hidden>
-      <p>Current receiver observations for the archive’s aircraft roster. Updates every five minutes while this view is open.</p>
+      <p id="liveCredit">Current observations for the archive roster. Refreshes every five minutes while open.</p>
       <button id="refreshLive" class="text-button">Check again ↻</button>
     </section>
   </main>
@@ -123,11 +128,11 @@
       <p>Federal WFIGS wildfires with a reported origin inside the 50-mile geodesic circle, plus fires with a mapped footprint intersecting it. Includes July and August discoveries and earlier fires with a documented out date in or after July. Dated polygons appear from their captured day, using the most recent version available. Later footprints are an optional retrospective layer. The location archive can omit local responses.</p>
       <p class="source-links"><a target="_blank" rel="noopener" href="https://www.nifc.gov/fire-information/maps">NIFC / WFIGS ↗</a><a target="_blank" rel="noopener" href="https://www.usgs.gov/faqs/what-are-base-map-services-or-urls-used-national-map">USGS National Map ↗</a></p>
       <h3>Ground operations</h3>
-      <p>National situation report totals appear when a report can be matched to the fire. The crew and engine sprites anchor those totals at the incident. The published July 12 Claremont map shows planned resources and work areas for its day shift. Individual crew GPS is unavailable in the public archive.</p>
-      <p class="source-links"><a target="_blank" rel="noopener" href="https://www.nifc.gov/nicc/incident-information/imsr?page=0">Daily reports ↗</a><a id="opsSource" target="_blank" rel="noopener">Original Claremont operations PDF ↗</a></p>
+      <p>National situation report totals appear when a report can be matched to the fire. The crew and engine sprites anchor those totals at the incident. Dated incident command maps show planned work areas, mapped fire lines, and other resources. Aviation sheets offer additional context where published. Individual crew GPS is unavailable in the public archive.</p>
+      <p class="source-links"><a target="_blank" rel="noopener" href="https://www.nifc.gov/nicc/incident-information/imsr?page=0">Daily reports ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Claremont/Products/" target="_blank" rel="noopener">Claremont map archive ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Crooked/products/" target="_blank" rel="noopener">Crooked map archive ↗</a></p>
       <h3>Aircraft</h3>
-      <p>Aircraft roles are inferred from registrations, types, operators, and tanker-like callsigns. A “near incident” label means an observed position within four statute miles of its reference point. Reception, transponder coverage, and the roster filter create gaps. Drops and fire assignments require separate documentation. The current view uses the same roster.</p>
-      <p class="source-links"><a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=QXYuEyjfc18">July 23 Claremont water operations ↗</a><a target="_blank" rel="noopener" href="https://www.adsb.lol/docs/open-data/historical">adsb.lol archive ↗</a><a target="_blank" rel="noopener" href="https://adsb.exposed/">ADSB Exposed ↗</a><a target="_blank" rel="noopener" href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0 ↗</a><a href="/data/aircraft.json" download>Aircraft data ↓</a></p>
+      <p>Aircraft roles are inferred from registrations, types, operators, and tanker-like callsigns. A “near incident” label means an observed position within four statute miles of its reference point. Reception, transponder coverage, and the roster filter create gaps. Drops and fire assignments require separate documentation. The current view uses the same roster and refreshes from live community receivers.</p>
+      <p class="source-links"><a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=QXYuEyjfc18">July 23 Claremont water operations ↗</a><a target="_blank" rel="noopener" href="https://www.adsb.lol/docs/open-data/historical">adsb.lol archive ↗</a><a target="_blank" rel="noopener" href="https://adsb.exposed/">ADSB Exposed ↗</a><a target="_blank" rel="noopener" href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0 ↗</a><a href="/data/aircraft.json" download>Aircraft data ↓</a><a href="https://adsb.fi/" target="_blank" rel="noopener">adsb.fi live feed ↗</a></p>
       <h3>Smoke, heat, and wind</h3>
       <p>NOAA heat detections may repeat for the same fire and may miss activity beneath clouds or smoke. The daily smoke layer is a UTC satellite composite of visible plumes, which may be above ground level. Hourly weather comes from six ECMWF IFS reanalysis grid points. Wind arrows point downwind.</p>
       <p class="source-links"><a target="_blank" rel="noopener" href="https://www.ospo.noaa.gov/products/land/hms.html">NOAA Hazard Mapping System ↗</a><a target="_blank" rel="noopener" href="https://open-meteo.com/en/docs/historical-weather-api">Historical weather API ↗</a></p>

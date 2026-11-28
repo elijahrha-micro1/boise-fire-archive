@@ -40,7 +40,10 @@ function content(url) {
   return pending;
 }
 
-const feed = 'https://api.adsb.lol/v2/point/43.615/-116.2023/44';
+const feeds = [
+  { name: 'adsb.fi', url: 'https://opendata.adsb.fi/api/v3/lat/43.615/lon/-116.2023/dist/44', retryAt: 0 },
+  { name: 'adsb.lol', url: 'https://api.adsb.lol/v2/point/43.615/-116.2023/44', retryAt: 0 }
+];
 const interval = 5 * 60_000;
 let lastAttempt = 0;
 let lastLive;
@@ -56,28 +59,48 @@ function miles(lat, lon) {
 
 async function refreshLive() {
   lastAttempt = Date.now();
-  try {
-    const body = await fetch(feed, { signal: AbortSignal.timeout(9_000), headers: { 'User-Agent': 'BoiseFireArchive/1.0' } });
-    if (!body.ok) throw new Error('ADSB HTTP ' + body.status);
-    const payload = await body.json();
-    if (!Array.isArray(payload.ac)) throw new Error('Unexpected ADS-B response');
-    const records = payload.ac.flatMap(ac => {
-      const airframe = roster.get(ac.r);
-      if (!airframe || !Number.isFinite(ac.lat) || !Number.isFinite(ac.lon) ||
-          !Number.isFinite(ac.alt_baro) || ac.alt_baro <= 0 || !Number.isFinite(ac.seen_pos) ||
-          ac.seen_pos > 120 || miles(ac.lat, ac.lon) > 50) return [];
-      return [{
-        ...airframe, callsign: ac.flight?.trim() || '', lat: ac.lat, lon: ac.lon,
-        altitude: ac.alt_baro, heading: ac.track, speed: ac.gs,
-        observedAt: new Date(Date.now() - ac.seen_pos * 1000).toISOString()
-      }];
-    });
-    lastLive = { sampledAt: new Date().toISOString(), records };
-    failure = false;
-  } catch (err) {
-    failure = true;
-    console.warn(err.message);
+  for (const feed of feeds) {
+    if (Date.now() < feed.retryAt) continue;
+    try {
+      const body = await fetch(feed.url, {
+        signal: AbortSignal.timeout(7_000),
+        headers: { 'User-Agent': 'BoiseFireArchive/1.0' }
+      });
+      if (!body.ok) {
+        if (body.status === 429) {
+          const header = body.headers.get('retry-after');
+          const now = Date.now();
+          feed.retryAt = /^\d+$/.test(header ?? '') ? now + Number(header) * 1000 :
+            Math.max(now, Date.parse(header) || now + 60 * 60_000);
+        }
+        throw new Error('HTTP ' + body.status);
+      }
+      const payload = await body.json();
+      if (!Array.isArray(payload.ac)) throw new Error('Unexpected ADS-B response');
+      const clock = Number(payload.now);
+      const upstreamTime = clock > 1e12 ? clock : clock * 1000;
+      const checkedAt = Date.now();
+      const sampledAt = Number.isFinite(upstreamTime) && upstreamTime > 0 ? upstreamTime : checkedAt;
+      if (checkedAt - sampledAt > 120_000) throw new Error('Outdated response');
+      const records = payload.ac.flatMap(ac => {
+        const airframe = roster.get(ac.r);
+        if (!airframe || !Number.isFinite(ac.lat) || !Number.isFinite(ac.lon) ||
+            !Number.isFinite(ac.alt_baro) || ac.alt_baro <= 0 || !Number.isFinite(ac.seen_pos) ||
+            ac.seen_pos < 0 || ac.seen_pos > 120 || miles(ac.lat, ac.lon) > 50) return [];
+        return [{
+          ...airframe, callsign: ac.flight?.trim() || '', lat: ac.lat, lon: ac.lon,
+          altitude: ac.alt_baro, heading: ac.track, speed: ac.gs,
+          observedAt: new Date(sampledAt - ac.seen_pos * 1000).toISOString()
+        }];
+      });
+      lastLive = { sampledAt: new Date(sampledAt).toISOString(), source: feed.name, records };
+      failure = false;
+      return;
+    } catch (err) {
+      console.warn(feed.name + ' ' + err.message);
+    }
   }
+  failure = true;
 }
 
 async function live() {
@@ -90,6 +113,7 @@ async function live() {
     available: Boolean(lastLive),
     stale: failure,
     sampledAt: lastLive?.sampledAt ?? null,
+    source: lastLive?.source ?? null,
     records: freshEnough ? lastLive.records : []
   };
 }
@@ -110,7 +134,7 @@ createServer(async (req, res) => {
     if (url === '/api/live-aircraft') return sendJson(req, res, await live());
     if (url !== '/' && url !== '/app.js' && url !== '/styles.css' &&
         !/^\/data\/(archive|aircraft|ops-map)\.json$/.test(url) &&
-        !/^\/data\/ops-2026-07-12\.webp$/.test(url)) {
+        !/^\/data\/ops-(claremont|crooked)-2026-0[78]-\d{2}-(ground|aviation)\.webp$/.test(url)) {
       res.writeHead(404).end('File not found');
       return;
     }

@@ -4,7 +4,7 @@ const shortDay = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'sho
 const fullDay = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
 const boiseTime = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Boise', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
 const claremont = 'c255b5c1-9a81-49e1-b5dc-cce84cdfe61f';
-const initial = { day: 22, minute: 15 * 60 + 33, selected: claremont };
+const initial = { day: 22, minute: 15 * 60 + 33, selected: claremont, opsKind: 'ground' };
 const state = { ...initial, mode: 'archive', flight: null, live: null, playing: false };
 const shown = {};
 const inputs = Array.from(document.querySelectorAll('#layers input'));
@@ -68,8 +68,9 @@ function renderError(message) {
 }
 
 let map, region, archive, ops, days, fires, currentReport, closestSite;
+let opsChooserKey, displayedOps;
 let selectedMarker, archiveAir, airError, liveTimer, replayTimer;
-let lastStaticKey, planeMarkers = new Map();
+let lastStaticKey;
 const coverageSets = {};
 const layers = {};
 
@@ -134,12 +135,14 @@ function initMap() {
   region = L.geoJSON(archive.region, { interactive: false, style: { color: '#365d45', dashArray: '6 6', weight: 2, fill: false, opacity: .82 } }).addTo(map);
   map.on('zoomend', renderHeat);
 }
+function replayTimestamp() {
+  return date(current()).getTime() + (state.minute + 360) * 60_000 + 59_999;
+}
 function renderStatic() {
   const day = current();
   const fire = fires.get(state.selected);
-  const replayTime = day + 'T' + String(Math.floor(state.minute / 60)).padStart(2, '0') + ':' + String(state.minute % 60).padStart(2, '0') + ':59-06:00';
-  const currentStamp = Date.parse(replayTime);
-  const active = archive.incidents.filter(item => item.discovery < day || item.discovery === day && (item.id === state.selected || Date.parse(item.discoveredAt) <= currentStamp));
+  const currentStamp = replayTimestamp();
+  const active = archive.incidents.filter(item => item.discovery < day || item.discovery === day && (!item.discoveredAt || Date.parse(item.discoveredAt) <= currentStamp));
   for (const group of ['incidents', 'perimeters', 'later', 'smoke', 'crews', 'operations']) layers[group].clearLayers();
   selectedMarker = null;
   if (shown.incidents) for (const item of active) {
@@ -157,7 +160,7 @@ function renderStatic() {
   const future = new Map();
   for (const feature of archive.perimeters.features) {
     const prop = feature.properties;
-    if (fires.get(prop.id).discovery > day) continue;
+    if (fires.get(prop.id).discovery > day || Date.parse(fires.get(prop.id).discoveredAt) > currentStamp) continue;
     const target = prop.capturedAt && Date.parse(prop.capturedAt) <= currentStamp ? dated : future;
     if (!target.has(prop.id) || target.get(prop.id).properties.capturedAt < prop.capturedAt) target.set(prop.id, feature);
   }
@@ -193,8 +196,11 @@ function renderStatic() {
         'Staffing totals anchored to the incident reference point.', sourceLink('Daily report', currentReport.url)))
       .addTo(layers.crews);
   }
-  if (shown.operations && day === ops.day) {
-    L.imageOverlay(ops.image, ops.bounds, { pane: 'operations', opacity: .76, className: 'ops-overlay' }).addTo(layers.operations);
+  if (displayedOps) {
+    L.imageOverlay(displayedOps.image, displayedOps.bounds, {
+      pane: 'operations', opacity: .84, className: 'ops-overlay',
+      alt: fire.name + ' ' + displayedOps.kind + ' operations map on ' + displayDay(day)
+    }).addTo(layers.operations);
   }
   selectedMarker?.setZIndexOffset(220);
 }
@@ -262,8 +268,12 @@ function renderIncident() {
   const host = E('staffContent');
   host.replaceChildren();
   E('staffSource').hidden = !currentReport;
-  E('opsButton').hidden = fire.id !== ops.incident;
-  E('opsButton').textContent = shown.operations && day === ops.day ? 'Hide July 12 work areas' : 'Show July 12 work areas ↗';
+  const timestamp = replayTimestamp();
+  const status = Date.parse(fire.discoveredAt) > timestamp ? 'Discovery ' + displayDay(fire.discovery) :
+    Date.parse(fire.outAt) <= timestamp ? 'Reported out' : Date.parse(fire.controlledAt) <= timestamp ? 'Reported controlled' :
+    Date.parse(fire.containedAt) <= timestamp || currentReport?.contained === 100 ? 'Reported contained' :
+    currentReport ? 'Daily incident report available' : 'Discovered ' + displayDay(fire.discovery);
+  E('incidentStatus').textContent = status;
   if (currentReport) {
     E('staffSource').href = currentReport.url;
     const grid = document.createElement('div');
@@ -282,6 +292,39 @@ function renderIncident() {
     host.append(p('muted', coverageSets.reports.has(day) ?
       'No matched national staffing row for this incident and date.' : 'The daily situation report is unavailable.'));
   }
+}
+function renderOpsChooser() {
+  const options = ops.filter(row => row.incident === state.selected);
+  const picker = E('opsSelect');
+  E('opsControls').hidden = !options.length;
+  displayedOps = null;
+  if (!options.length) {
+    opsChooserKey = null;
+    return;
+  }
+  const day = current();
+  const matching = options.find(row => row.day === day && row.kind === state.opsKind) ||
+    options.find(row => row.day === day);
+  const selected = matching || options.find(row => row.day > day) || options.at(-1);
+  if (shown.operations && matching) displayedOps = matching;
+  const key = state.selected + ':' + day + ':' + state.opsKind;
+  if (opsChooserKey !== key) {
+    picker.replaceChildren(...options.map(row => {
+      const option = document.createElement('option');
+      option.value = row.image;
+      option.textContent = displayDay(row.day) + (row.kind === 'ground' ? ' · Ground operations' : ' · Air operations');
+      return option;
+    }));
+    picker.value = selected.image;
+    opsChooserKey = key;
+  }
+  syncOpsActions();
+}
+function syncOpsActions() {
+  const selected = ops.find(row => row.image === E('opsSelect').value);
+  if (!selected) return;
+  E('opsOriginal').href = selected.source;
+  E('opsButton').textContent = displayedOps === selected ? 'Hide overlay' : 'Show on map';
 }
 function renderDirectory() {
   const query = E('incidentSearch').value.trim().toLowerCase();
@@ -317,7 +360,7 @@ function renderDay() {
   const smokeLabel = coverageSets.smoke.has(day) ? number(smoke) + ' smoke shapes' : 'Smoke archive unavailable';
   E('dailyCounts').textContent = number(launches) + ' fire discoveries · ' + number(heat) + ' heat detections · ' + smokeLabel;
   E('statusBanner').textContent = '50 mi from Boise · ' + archive.coverage.incidents + ' fire records';
-  E('mapLabel').textContent = shown.operations && day === ops.day ? 'USGS TOPO + JUL 12 OPS' : 'USGS TOPO';
+  E('mapLabel').textContent = displayedOps ? 'USGS TOPO + ' + displayDay(day).toUpperCase() + ' OPS' : 'USGS TOPO';
 }
 function visibleAircraft() {
   if (state.mode === 'live') return (state.live?.records || []).map(track => ({
@@ -340,7 +383,6 @@ function renderFlights() {
   const flightList = E('flightContent');
   layers.aircraft.clearLayers();
   layers.trails.clearLayers();
-  planeMarkers = new Map();
   const live = state.mode === 'live';
   E('flightTitle').textContent = live ? 'Current observations' : 'Observed aircraft';
   E('flightCount').textContent = visible.length ? visible.length + ' in view' : '';
@@ -370,7 +412,6 @@ function addAircraft(track, list, live) {
       ...(track.nearby ? ['Observed within 4 mi of ' + fires.get(state.selected).name + '.'] : []),
       ...(spray ? ['Illustrative spray effect. No drop event documented here.'] : [])))
     .addTo(layers.aircraft);
-  planeMarkers.set(track.registration, marker);
   const segments = [[]];
   let previous;
   for (const point of track.recent) {
@@ -399,9 +440,10 @@ function addAircraft(track, list, live) {
 function refresh() {
   syncLayers();
   if (state.mode === 'archive') {
+    renderOpsChooser();
     renderDay();
     renderIncident();
-    const key = [state.day, state.minute, state.selected, ...Object.values(shown)].join(':');
+    const key = [state.day, state.minute, state.selected, displayedOps?.image, ...Object.values(shown)].join(':');
     if (lastStaticKey !== key) {
       renderStatic();
       renderHeat();
@@ -445,6 +487,12 @@ async function fetchLive() {
   const result = state.live;
   E('statusBanner').textContent = result.sampledAt ?
     (result.stale ? 'Cached check · ' : 'Last check · ') + boiseTime.format(new Date(result.sampledAt)) : 'Current feed unavailable';
+  const credit = E('liveCredit');
+  credit.replaceChildren(document.createTextNode('Current observations for the archive roster. Refreshes every five minutes while open.'));
+  if (result.source) {
+    credit.append(' Source ', sourceLink(result.source, result.source === 'adsb.fi' ?
+      'https://adsb.fi/' : 'https://www.adsb.lol/docs/open-data/api'));
+  }
   renderFlights();
 }
 function setMode(mode) {
@@ -490,14 +538,18 @@ function wireControls() {
   E('archiveMode').addEventListener('click', () => setMode('archive'));
   E('liveMode').addEventListener('click', () => setMode('live'));
   E('refreshLive').addEventListener('click', fetchLive);
+  E('opsSelect').addEventListener('change', syncOpsActions);
   E('opsButton').addEventListener('click', () => {
     const input = inputs.find(item => item.dataset.layer === 'operations');
-    if (input.checked && current() === ops.day) input.checked = false;
-    else {
-      input.checked = true;
-      if (current() !== ops.day) state.minute = 13 * 60 + 45;
-      state.day = days.indexOf(ops.day);
-      map.fitBounds(ops.bounds, { padding: [20, 20] });
+    const selected = ops.find(row => row.image === E('opsSelect').value);
+    if (!selected) return;
+    input.checked = displayedOps !== selected;
+    if (input.checked) {
+      if (current() !== selected.day) state.minute = selected.incident === claremont ?
+        (selected.day === days[initial.day] ? initial.minute : 13 * 60 + 45) : 14 * 60;
+      state.day = days.indexOf(selected.day);
+      state.opsKind = selected.kind;
+      map.fitBounds(selected.bounds, { padding: [16, 16] });
     }
     refresh();
   });
@@ -526,10 +578,9 @@ async function main() {
   fires = new Map(archive.incidents.map(item => [item.id, item]));
   coverageSets.reports = new Set(archive.coverage.reportDates);
   coverageSets.smoke = new Set(archive.coverage.smokeArchiveDates);
-  E('opsSource').href = ops.source;
   const coverage = archive.coverage;
   E('archiveSummary').textContent = coverage.incidents + ' wildfire records · ' + coverage.footprints + ' mapped footprints · ' +
-    coverage.matchedReports + ' matched daily staffing rows. Snapshot built ' + fullDay.format(date(coverage.retrievedOn)) + '.';
+    coverage.matchedReports + ' matched daily staffing rows · ' + ops.length + ' day-shift maps. Snapshot built ' + fullDay.format(date(coverage.retrievedOn)) + '.';
   initMap();
   wireControls();
   renderDirectory();

@@ -110,7 +110,12 @@ input[type=range], .layers input { accent-color: var(--pine); }
 .weather-reading { font: 650 .83rem/1.45 var(--mono); color: #29493b; }
 .text-button { display: inline-block; border: 0; background: transparent; padding: 0; font-size: .77rem; font-weight: 700; color: #2b5740; text-align: left; text-underline-offset: 3px; }
 .text-button:hover { text-decoration: underline; }
-#opsButton, #nextAircraft { margin-top: 7px; }
+#nextAircraft { margin-top: 7px; }
+.ops-controls { display: grid; gap: 3px; margin-top: 8px; }
+.ops-controls label { font-size: .71rem; font-weight: 650; color: var(--muted); }
+.ops-controls select { width: 100%; padding: 4px 5px; color: var(--pine); background: white; border: 1px solid #c1c8b4; border-radius: 4px; font-size: .77rem; }
+.ops-actions { display: flex; align-items: center; justify-content: space-between; gap: 7px; font-size: .74rem; }
+.incident-status { margin: 5px 0 0; color: var(--muted); font: 600 .7rem var(--mono); }
 .flight-list { display: grid; gap: 4px; }
 .flight-row { width: 100%; display: grid; grid-template-columns: 26px 1fr auto; align-items: center; gap: 6px; text-align: left; background: #f1f2e7; border: 1px solid #dcdfce; border-radius: 4px; padding: 5px 7px; color: var(--ink); }
 .flight-row:hover { background: #e7eddd; }
