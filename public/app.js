@@ -4,17 +4,24 @@ const shortDay = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'sho
 const fullDay = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
 const boiseTime = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Boise', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
 const claremont = 'c255b5c1-9a81-49e1-b5dc-cce84cdfe61f';
-const initial = { day: 22, minute: 15 * 60 + 33, selected: claremont, opsKind: 'ground' };
-const state = { ...initial, mode: 'archive', flight: null, live: null, playing: false };
+const daySeconds = 24 * 60 * 60;
+const maxTrackGap = 90;
+const lastFixWindow = 30;
+const initial = { day: 22, second: 15 * 3600 + 33 * 60, selected: claremont, opsKind: 'ground' };
+const state = { ...initial, mode: 'archive', flight: null, live: null, playing: false, rate: 10 };
 const shown = {};
 const inputs = Array.from(document.querySelectorAll('#layers input'));
 const current = () => days[state.day];
 const date = day => new Date(day + 'T00:00:00Z');
 const displayDay = day => shortDay.format(date(day));
-const localClock = value => {
-  const hour = Math.floor(value / 60);
-  return (hour % 12 || 12) + ':' + String(value % 60).padStart(2, '0') + (hour < 12 ? ' AM' : ' PM');
-};
+function localClock(second, showSeconds = false) {
+  const whole = Math.floor(second);
+  const hour = Math.floor(whole / 3600);
+  const minute = Math.floor(whole / 60) % 60;
+  const pad = value => String(value).padStart(2, '0');
+  return (hour % 12 || 12) + ':' + pad(minute) +
+    (showSeconds ? ':' + pad(whole % 60) : '') + (hour < 12 ? ' AM' : ' PM');
+}
 const number = value => Number.isFinite(value) ? fmt.format(value) : '—';
 const p = (className, value) => {
   const el = document.createElement('p');
@@ -69,7 +76,10 @@ function renderError(message) {
 
 let map, region, archive, ops, days, fires, currentReport, closestSite;
 let opsChooserKey, displayedOps;
-let selectedMarker, archiveAir, airError, liveTimer, replayTimer;
+let selectedMarker, archiveAir, airError, liveTimer, replayFrame;
+let previousFrame = null;
+let lastDetailsFrame, indexedDay, dayTracks;
+const flightEntries = new Map();
 let lastStaticKey;
 const coverageSets = {};
 const layers = {};
@@ -97,16 +107,13 @@ function choose(id, jump, zoom = true) {
   state.flight = null;
   if (jump || fire.discovery > current()) {
     state.day = Math.max(0, days.indexOf(fire.discovery));
-    state.minute = fire.discoveredAt && fire.discovery >= days[0] ?
-      localMinutes(fire.discoveredAt) : 12 * 60;
+    stopReplay();
+    state.second = fire.discoveredAt && fire.discovery >= days[0] ?
+      (Date.parse(fire.discoveredAt) - date(current()).getTime()) / 1000 - 6 * 3600 : 12 * 3600;
   }
   if (zoom) map.setView([fire.location[1], fire.location[0]], Math.max(11, map.getZoom()));
   renderDirectory();
   refresh();
-}
-function localMinutes(stamp) {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Boise', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(stamp));
-  return Number(parts.find(x => x.type === 'hour').value) * 60 + Number(parts.find(x => x.type === 'minute').value);
 }
 function initMap() {
   map = L.map('map', { minZoom: 6, maxZoom: 17, preferCanvas: true, zoomSnap: .5 });
@@ -136,7 +143,7 @@ function initMap() {
   map.on('zoomend', renderHeat);
 }
 function replayTimestamp() {
-  return date(current()).getTime() + (state.minute + 360) * 60_000 + 59_999;
+  return date(current()).getTime() + (state.second + 6 * 3600) * 1000;
 }
 function renderStatic() {
   const day = current();
@@ -206,7 +213,7 @@ function renderStatic() {
 }
 function heatRecords() {
   const day = current();
-  return archive.hotspots[day].filter(row => Number(row[2].slice(11, 13)) * 60 + Number(row[2].slice(14, 16)) <= state.minute);
+  return archive.hotspots[day].filter(row => Number(row[2].slice(11, 13)) * 60 + Number(row[2].slice(14, 16)) <= Math.floor(state.second / 60));
 }
 function renderHeat() {
   layers.hotspots.clearLayers();
@@ -231,7 +238,7 @@ function weather() {
   const target = fire?.location || archive.coverage.center;
   closestSite = archive.weather.reduce((nearest, site) =>
     !nearest || miles(...site.grid, target) < miles(...nearest.grid, target) ? site : nearest, null);
-  const hour = state.day * 24 + Math.floor(state.minute / 60);
+  const hour = state.day * 24 + Math.floor(state.second / 3600);
   layers.wind.clearLayers();
   for (const site of archive.weather) {
     const speed = site.hourly.wind_speed_10m[hour];
@@ -241,7 +248,7 @@ function weather() {
       html: '<span class="wind-arrow" style="transform:rotate(' + (dir + 180) + 'deg)">↑</span>' + Math.round(speed) });
     L.marker([site.grid[1], site.grid[0]], { icon, title: site.name + ' wind sample' })
       .bindPopup(popup(site.name + ' · modeled wind', number(speed) + ' mph from ' + cardinal(dir),
-        'Arrow points downwind. Sample at ' + localClock(Math.floor(state.minute / 60) * 60))).addTo(layers.wind);
+        'Arrow points downwind. Sample at ' + localClock(Math.floor(state.second / 3600) * 3600))).addTo(layers.wind);
   }
   E('weatherSite').textContent = closestSite?.name ?? '';
   if (!closestSite) {
@@ -347,13 +354,18 @@ function renderDirectory() {
     return li;
   }));
 }
+function renderClock() {
+  const day = current();
+  const time = localClock(state.second, true);
+  E('clockInput').value = Math.floor(state.second);
+  E('clockInput').setAttribute('aria-valuetext', time);
+  E('dateReadout').textContent = fullDay.format(date(day)) + ' · ' + time;
+}
 function renderDay() {
   const day = current();
   E('dayInput').value = state.day;
-  E('clockInput').value = state.minute;
   E('dayInput').setAttribute('aria-valuetext', fullDay.format(date(day)));
-  E('clockInput').setAttribute('aria-valuetext', localClock(state.minute));
-  E('dateReadout').textContent = fullDay.format(date(day)) + ' · ' + localClock(state.minute);
+  renderClock();
   const launches = archive.incidents.filter(item => item.discovery === day).length;
   const heat = archive.hotspots[day].length;
   const smoke = archive.smoke[day]?.features.length ?? 0;
@@ -362,88 +374,207 @@ function renderDay() {
   E('statusBanner').textContent = '50 mi from Boise · ' + archive.coverage.incidents + ' fire records';
   E('mapLabel').textContent = displayedOps ? 'USGS TOPO + ' + displayDay(day).toUpperCase() + ' OPS' : 'USGS TOPO';
 }
+function tracksForDay() {
+  if (!archiveAir) return [];
+  if (indexedDay === state.day) return dayTracks;
+  const registry = new Map();
+  for (const offset of [-1, 0, 1]) {
+    for (const track of archiveAir.days[days[state.day + offset]] || []) {
+      let points = track.points;
+      if (offset === -1) points = points.filter(point => point[0] >= daySeconds - 1200);
+      if (offset === 1) points = points.slice(0, prefix(points, maxTrackGap, point => point[0]));
+      if (!points.length) continue;
+      const previous = registry.get(track.registration);
+      const metadata = offset === 1 && previous ? previous : track;
+      const adjusted = offset ? points.map(([time, ...fix]) => [time + offset * daySeconds, ...fix]) : points;
+      registry.set(track.registration, { ...metadata, points: [...(previous?.points || []), ...adjusted] });
+    }
+  }
+  indexedDay = state.day;
+  dayTracks = [...registry.values()];
+  return dayTracks;
+}
+const pointTime = point => point[0];
+
+function sampleTrack(points, time) {
+  const end = prefix(points, time, pointTime);
+  const fix = points[end - 1];
+  if (!fix) return null;
+  const next = points[end];
+  const age = time - fix[0];
+  const duration = next ? next[0] - fix[0] : Infinity;
+  if (duration > maxTrackGap) {
+    return age <= lastFixWindow ? { point: fix, fix, end, kind: age ? 'last' : 'observed' } : null;
+  }
+  const progress = age / duration;
+  const between = (start, finish) => start + (finish - start) * progress;
+  const horizontal = (next[1] - fix[1]) * Math.cos((fix[2] + next[2]) * Math.PI / 360);
+  const vertical = next[2] - fix[2];
+  const direction = horizontal || vertical ? Math.atan2(horizontal, vertical) * 180 / Math.PI : fix[4];
+  const groundSpeed = Math.hypot(horizontal, vertical) * 60 * 3600 / duration;
+  const altitude = Number.isFinite(fix[3]) && Number.isFinite(next[3]) ? between(fix[3], next[3]) : fix[3];
+  const point = [time, between(fix[1], next[1]), between(fix[2], next[2]), altitude, direction,
+    age ? groundSpeed : fix[5]];
+  return { point, fix, end, kind: age ? 'estimated' : 'observed' };
+}
+
 function visibleAircraft() {
   if (state.mode === 'live') return (state.live?.records || []).map(track => ({
-    ...track, point: [0, track.lon, track.lat, track.altitude, track.heading, track.speed], recent: []
+    ...track, point: [0, track.lon, track.lat, track.altitude, track.heading, track.speed], kind: 'live'
   }));
-  const now = state.minute * 60 + 59;
-  const tracks = archiveAir?.days[current()] || [];
   const fire = fires.get(state.selected);
-  return tracks.flatMap(track => {
-    const n = prefix(track.points, now, point => point[0]);
-    const point = track.points[n - 1];
-    if (!point || point[0] < now - 180) return [];
-    const nearby = miles(point[1], point[2], fire.location) <= 4 && fire.discovery <= current() && (!fire.out || fire.out >= current());
-    const recent = track.points.slice(prefix(track.points, now - 1200, row => row[0]), n);
-    return [{ ...track, point, nearby, recent }];
-  }).sort((a, b) => Number(b.nearby) - Number(a.nearby) || a.registration.localeCompare(b.registration));
+  const incidentRelevant = fire.discovery <= current() && (!fire.out || fire.out >= current());
+  return tracksForDay().flatMap(track => {
+    const sample = sampleTrack(track.points, state.second);
+    if (!sample) return [];
+    const nearby = incidentRelevant && miles(sample.point[1], sample.point[2], fire.location) <= 4;
+    return [{ ...track, ...sample, nearby }];
+  });
 }
-function renderFlights() {
-  const visible = shown.aircraft ? visibleAircraft() : [];
-  const flightList = E('flightContent');
-  layers.aircraft.clearLayers();
-  layers.trails.clearLayers();
-  const live = state.mode === 'live';
-  E('flightTitle').textContent = live ? 'Current observations' : 'Observed aircraft';
-  E('flightCount').textContent = visible.length ? visible.length + ' in view' : '';
-  E('flightNote').textContent = live ? 'Matches the archive roster. Positions age between checks.' :
-    'Last observed within 3 minutes. Proximity alone does not establish a fire assignment.';
-  const message = !shown.aircraft ? 'The aircraft layer is hidden.' : live ?
-    (!state.live ? 'Checking the receiver feed…' : !state.live.available ? 'The current receiver feed is unavailable.' :
-      state.live.stale ? 'No recent cached roster matches.' : 'No archive-roster aircraft observed in the area on this check.') :
-    airError ? 'Aircraft archive could not be loaded. Reload the page to retry.' :
-      archiveAir ? 'No matching aircraft at this replay time.' : 'Loading archived tracks…';
-  flightList.replaceChildren(...(visible.length ? [] : [p('muted', message)]));
-  for (const track of visible) addAircraft(track, flightList, live);
-  const future = !live && shown.aircraft && archiveAir?.days[current()].some(track => track.points.at(-1)[0] > state.minute * 60 + 59);
-  E('nextAircraft').hidden = !future || visible.length > 0;
+function flightColor(role) {
+  return role === 'Scooper' ? '#1b6eac' : role === 'Large tanker' ? '#a52142' : '#315c47';
 }
-function addAircraft(track, list, live) {
-  const [second, lon, lat, altitude, heading, speed] = track.point;
-  const spray = !live && shown.effects && track.nearby && (track.role === 'Scooper' || track.role === 'Large tanker');
+function flightPopup(track) {
+  const [second, , , altitude, , speed] = track.point;
+  const live = track.kind === 'live';
+  const time = live ? boiseTime.format(new Date(track.observedAt)) : localClock((second + daySeconds) % daySeconds, true);
+  const stateLabel = track.kind === 'estimated' ? 'Estimated between fixes' :
+    track.kind === 'last' ? 'Last fix before a tracking gap' : 'Observed fix';
+  return popup(track.registration + ' · ' + track.role,
+    [track.model, track.operator, live ? track.callsign : track.callsigns.join(', ')].filter(Boolean).join(' · '),
+    stateLabel + ' · ' + time,
+    number(altitude) + ' ft barometric · ' + number(speed) + (track.kind === 'estimated' ? ' kt along leg' : ' kt reported'),
+    ...(track.nearby ? ['Within 4 mi of ' + fires.get(state.selected).name + '.'] : []),
+    ...(showSpray(track) ? ['Illustrative spray effect. No drop event documented here.'] : []));
+}
+function showSpray(track) {
+  return track.kind !== 'live' && track.kind !== 'last' && shown.effects && track.nearby &&
+    (track.role === 'Scooper' || track.role === 'Large tanker');
+}
+function addAircraft(track) {
+  const [, lon, lat] = track.point;
   const icon = L.divIcon({ className: 'air-symbol', iconSize: [32, 32], iconAnchor: [16, 16],
-    html: '<div class="airframe" style="transform:rotate(' + (Number.isFinite(heading) ? heading : 0) + 'deg)">' +
-      sprite(track.role) + '</div>' + (spray ? '<div class="air-spray' + (track.role === 'Large tanker' ? ' retardant' : '') + '"></div>' : '') });
-  const time = live ? boiseTime.format(new Date(track.observedAt)) : localClock(Math.floor(second / 60));
+    html: '<div class="airframe">' + sprite(track.role) + '</div><div hidden class="air-spray' +
+      (track.role === 'Large tanker' ? ' retardant' : '') + '"></div>' });
   const marker = L.marker([lat, lon], { icon, pane: 'aviation', title: track.registration + ' · ' + track.role })
-    .bindPopup(popup(track.registration + ' · ' + track.role,
-      [track.model, track.operator, live ? track.callsign : track.callsigns.join(', ')].filter(Boolean).join(' · '),
-      time + ' · ' + number(altitude) + ' ft barometric · ' + number(speed) + ' kt',
-      ...(track.nearby ? ['Observed within 4 mi of ' + fires.get(state.selected).name + '.'] : []),
-      ...(spray ? ['Illustrative spray effect. No drop event documented here.'] : [])))
     .addTo(layers.aircraft);
-  const segments = [[]];
-  let previous;
-  for (const point of track.recent) {
-    if (previous && point[0] - previous[0] > 90) segments.push([]);
-    segments.at(-1).push([point[2], point[1]]);
-    previous = point;
-  }
-  if (track.recent.length) L.polyline(segments.filter(segment => segment.length > 1), {
-    pane: 'trails', color: track.role === 'Scooper' ? '#1b6eac' : track.role === 'Large tanker' ? '#a52142' : '#315c47',
-    weight: track.registration === state.flight ? 3.2 : 1.8, opacity: .8, interactive: false
-  }).addTo(layers.trails);
+  const pathStyle = { pane: 'trails', color: flightColor(track.role), weight: 1.8, opacity: .8, interactive: false };
+  const trail = L.polyline([], pathStyle).addTo(layers.trails);
+  const leg = L.polyline([], { ...pathStyle, dashArray: '4 4' }).addTo(layers.trails);
   const button = document.createElement('button');
   button.className = 'flight-row';
   button.type = 'button';
   button.innerHTML = sprite(track.role) + '<span><strong></strong><small></small></span><span></span>';
   button.querySelector('strong').textContent = track.registration;
-  button.querySelector('small').textContent = track.role + (track.nearby ? ' · near incident' : '');
-  button.lastElementChild.textContent = number(altitude) + ' ft';
+  const iconElement = marker.getElement();
+  const entry = { marker, trail, leg, button, track, frame: iconElement.querySelector('.airframe'),
+    spray: iconElement.querySelector('.air-spray'), role: button.querySelector('small'), altitude: button.lastElementChild };
+  marker.bindPopup(() => flightPopup(entry.track), { autoPan: false });
   button.addEventListener('click', () => {
     state.flight = track.registration;
-    map.panTo([lat, lon]);
+    map.panTo(marker.getLatLng());
     marker.openPopup();
+    renderFlights();
   });
-  list.append(button);
+  flightEntries.set(track.registration, entry);
+  return entry;
 }
+function removeAircraft(registration, entry) {
+  layers.aircraft.removeLayer(entry.marker);
+  layers.trails.removeLayer(entry.trail);
+  layers.trails.removeLayer(entry.leg);
+  entry.button.remove();
+  flightEntries.delete(registration);
+}
+function moveAircraft(entry, track, details) {
+  entry.track = track;
+  const [, lon, lat, altitude, heading] = track.point;
+  const location = entry.marker.getLatLng();
+  if (location.lat !== lat || location.lng !== lon) entry.marker.setLatLng([lat, lon]);
+  if (entry.heading !== heading) {
+    entry.frame.style.transform = 'rotate(' + (Number.isFinite(heading) ? heading : 0) + 'deg)';
+    entry.heading = heading;
+  }
+  entry.marker.setOpacity(track.kind === 'last' ? .5 : 1);
+  entry.spray.hidden = !showSpray(track);
+  if (track.kind !== 'live') {
+    const first = prefix(track.points, state.second - 1200, pointTime);
+    const weight = track.registration === state.flight ? 3.2 : 1.8;
+    if (entry.points !== track.points || entry.first !== first || entry.end !== track.end) {
+      const segments = [[]];
+      for (let i = first; i < track.end; i++) {
+        const point = track.points[i];
+        if (i > first && point[0] - track.points[i - 1][0] > maxTrackGap) segments.push([]);
+        segments.at(-1).push([point[2], point[1]]);
+      }
+      entry.trail.setLatLngs(segments.filter(segment => segment.length > 1));
+      Object.assign(entry, { points: track.points, first, end: track.end });
+    }
+    if (entry.weight !== weight) {
+      entry.trail.setStyle({ weight });
+      entry.leg.setStyle({ weight });
+      entry.weight = weight;
+    }
+    if (track.kind === 'estimated') {
+      entry.leg.setLatLngs([[track.fix[2], track.fix[1]], [lat, lon]]);
+    } else if (entry.estimated) entry.leg.setLatLngs([]);
+    entry.estimated = track.kind === 'estimated';
+  }
+  if (details) {
+    entry.role.textContent = track.role + (track.kind === 'last' ? ' · last fix' : track.nearby ? ' · near incident' : '');
+    entry.altitude.textContent = number(altitude) + ' ft';
+    if (entry.marker.isPopupOpen()) entry.marker.getPopup().setContent(flightPopup(track));
+  }
+}
+function renderFlights(details = true) {
+  const visible = shown.aircraft ? visibleAircraft() : [];
+  const active = new Set(visible.map(track => track.registration));
+  const flightList = E('flightContent');
+  for (const [registration, entry] of flightEntries) {
+    if (active.has(registration)) continue;
+    removeAircraft(registration, entry);
+    details = true;
+  }
+  for (const track of visible) {
+    let entry = flightEntries.get(track.registration);
+    if (!entry) {
+      entry = addAircraft(track);
+      details = true;
+    }
+    moveAircraft(entry, track, details);
+  }
+  if (!details) return;
+  const live = state.mode === 'live';
+  E('flightTitle').textContent = live ? 'Current observations' : 'Aircraft replay';
+  E('flightCount').textContent = visible.length ? visible.length + ' in region' : '';
+  E('flightNote').textContent = live ? 'Matches the archive roster. Positions age between checks.' :
+    'Aircraft follow timed estimates between fixes. Dashed lines mark the estimated leg. Faded sprites show a last fix.';
+  if (visible.length) {
+    flightList.querySelector('p')?.remove();
+    visible.sort((a, b) => Number(b.nearby) - Number(a.nearby) || a.registration.localeCompare(b.registration));
+    visible.forEach((track, index) => {
+      const button = flightEntries.get(track.registration).button;
+      if (button !== flightList.children[index]) flightList.insertBefore(button, flightList.children[index] || null);
+    });
+  } else {
+    const message = !shown.aircraft ? 'The aircraft layer is hidden.' : live ?
+      (!state.live ? 'Checking the receiver feed…' : !state.live.available ? 'The current receiver feed is unavailable.' :
+        state.live.stale ? 'No recent cached roster matches.' : 'No archive-roster aircraft observed in the area on this check.') :
+      airError ? 'Aircraft archive could not be loaded. Reload the page to retry.' :
+        archiveAir ? 'No matching aircraft at this replay time.' : 'Loading archived tracks…';
+    if (flightList.textContent !== message) flightList.replaceChildren(p('muted', message));
+  }
+  const future = !live && shown.aircraft && archiveAir?.days[current()].some(track => track.points.at(-1)[0] > state.second);
+  E('nextAircraft').hidden = !future || visible.length > 0;
+}
+
 function refresh() {
   syncLayers();
   if (state.mode === 'archive') {
     renderOpsChooser();
     renderDay();
     renderIncident();
-    const key = [state.day, state.minute, state.selected, displayedOps?.image, ...Object.values(shown)].join(':');
+    const key = [state.day, Math.floor(state.second), state.selected, displayedOps?.image, ...Object.values(shown)].join(':');
     if (lastStaticKey !== key) {
       renderStatic();
       renderHeat();
@@ -454,7 +585,8 @@ function refresh() {
   renderFlights();
 }
 function stopReplay() {
-  clearInterval(replayTimer);
+  cancelAnimationFrame(replayFrame);
+  previousFrame = null;
   state.playing = false;
   E('playButton').textContent = '▶';
   E('playButton').ariaPressed = 'false';
@@ -462,19 +594,46 @@ function stopReplay() {
   E('playButton').title = 'Play replay';
 }
 function toggleReplay() {
-  if (state.playing) return stopReplay();
+  if (state.playing) {
+    stopReplay();
+    refresh();
+    return;
+  }
   state.playing = true;
   E('playButton').textContent = 'Ⅱ';
   E('playButton').ariaPressed = 'true';
   E('playButton').ariaLabel = 'Pause replay';
   E('playButton').title = 'Pause replay';
-  replayTimer = setInterval(() => {
-    const next = state.day * 1440 + state.minute + 5;
-    if (next >= days.length * 1440) return stopReplay();
-    state.day = Math.floor(next / 1440);
-    state.minute = next % 1440;
+  lastDetailsFrame = 0;
+  replayFrame = requestAnimationFrame(advanceReplay);
+}
+function advanceReplay(frame) {
+  const elapsed = previousFrame === null ? 0 : (frame - previousFrame) / 1000;
+  previousFrame = frame;
+  const last = days.length * daySeconds - 1;
+  const elapsedInSeason = Math.min(last, state.day * daySeconds + state.second + elapsed * state.rate);
+  const day = Math.floor(elapsedInSeason / daySeconds);
+  const second = elapsedInSeason - day * daySeconds;
+  const minuteChanged = day !== state.day || Math.floor(second / 60) !== Math.floor(state.second / 60);
+  state.day = day;
+  state.second = second;
+  if (minuteChanged) {
     refresh();
-  }, 1000);
+    lastDetailsFrame = frame;
+  } else {
+    const details = frame - lastDetailsFrame >= 125;
+    if (details) {
+      renderClock();
+      lastDetailsFrame = frame;
+    }
+    renderFlights(details);
+  }
+  if (elapsedInSeason >= last) {
+    stopReplay();
+    refresh();
+    return;
+  }
+  replayFrame = requestAnimationFrame(advanceReplay);
 }
 async function fetchLive() {
   E('statusBanner').textContent = 'Checking receiver feed…';
@@ -508,6 +667,7 @@ function setMode(mode) {
   E('layers').hidden = true;
   E('layerButton').ariaExpanded = 'false';
   map.closePopup();
+  for (const [registration, entry] of flightEntries) removeAircraft(registration, entry);
   clearInterval(liveTimer);
   if (mode === 'live') {
     for (const layer of Object.values(layers)) layer.clearLayers();
@@ -531,8 +691,23 @@ function wireControls() {
     E('layerButton').ariaExpanded = String(!E('layers').hidden);
   });
   for (const input of inputs) input.addEventListener('change', refresh);
-  E('dayInput').addEventListener('input', event => { state.day = Number(event.target.value); refresh(); });
-  E('clockInput').addEventListener('input', event => { state.minute = Number(event.target.value); refresh(); });
+  E('dayInput').addEventListener('input', event => {
+    stopReplay();
+    state.day = Number(event.target.value);
+    refresh();
+  });
+  E('clockInput').addEventListener('input', event => {
+    stopReplay();
+    state.second = Number(event.target.value);
+    refresh();
+  });
+  E('replaySpeed').addEventListener('change', event => {
+    state.rate = Number(event.target.value);
+    previousFrame = null;
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && state.playing) stopReplay();
+  });
   E('incidentSearch').addEventListener('input', renderDirectory);
   E('playButton').addEventListener('click', toggleReplay);
   E('archiveMode').addEventListener('click', () => setMode('archive'));
@@ -545,8 +720,11 @@ function wireControls() {
     if (!selected) return;
     input.checked = displayedOps !== selected;
     if (input.checked) {
-      if (current() !== selected.day) state.minute = selected.incident === claremont ?
-        (selected.day === days[initial.day] ? initial.minute : 13 * 60 + 45) : 14 * 60;
+      if (current() !== selected.day) {
+        stopReplay();
+        state.second = selected.incident === claremont ?
+          (selected.day === days[initial.day] ? initial.second : 13 * 3600 + 45 * 60) : 14 * 3600;
+      }
       state.day = days.indexOf(selected.day);
       state.opsKind = selected.kind;
       map.fitBounds(selected.bounds, { padding: [16, 16] });
@@ -555,11 +733,12 @@ function wireControls() {
   });
   E('nextAircraft').addEventListener('click', () => {
     const time = Math.min(...archiveAir.days[current()].flatMap(track => {
-      const next = track.points[prefix(track.points, state.minute * 60 + 59, row => row[0])];
+      const next = track.points[prefix(track.points, state.second, pointTime)];
       return next ? [next[0]] : [];
     }));
     if (Number.isFinite(time)) {
-      state.minute = Math.floor(time / 60);
+      stopReplay();
+      state.second = time;
       refresh();
     }
   });

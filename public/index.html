@@ -83,9 +83,9 @@
           </section>
         </div>
         <section class="detail-block flight-block" aria-labelledby="flightTitle">
-          <div class="detail-heading"><h3 id="flightTitle">Observed aircraft</h3><span id="flightCount"></span></div>
+          <div class="detail-heading"><h3 id="flightTitle">Aircraft replay</h3><span id="flightCount"></span></div>
           <div id="flightContent" class="flight-list"></div>
-          <p id="flightNote" class="muted">Reported positions within 3 minutes of the replay clock.</p>
+          <p id="flightNote" class="muted">Timed estimates between recorded observations.</p>
           <button id="nextAircraft" class="text-button" hidden>Jump to next observation →</button>
         </section>
         <section id="incidentDirectory" class="detail-block incident-directory" aria-labelledby="directoryTitle">
@@ -100,15 +100,27 @@
     <section id="timeline" class="timeline" aria-label="Archive timeline">
       <div class="timeline-main">
         <button id="playButton" class="play-button" aria-label="Play replay" aria-pressed="false" title="Play replay">▶</button>
-        <div class="date-readout"><div class="section-label">Replay time · MDT</div><output id="dateReadout" for="dayInput clockInput">Jul 23, 2026 · 3:33 PM</output></div>
+        <div class="date-readout">
+          <div class="replay-settings">
+            <div class="section-label">Replay time · MDT</div>
+            <label class="sr-only" for="replaySpeed">Replay speed</label>
+            <select id="replaySpeed">
+              <option value="1">1× real time</option>
+              <option value="10" selected>10×</option>
+              <option value="30">30×</option>
+              <option value="60">60×</option>
+            </select>
+          </div>
+          <output id="dateReadout" for="dayInput clockInput" aria-live="off">Jul 23, 2026 · 3:33:00 PM</output>
+        </div>
         <div class="day-control">
           <label for="dayInput">Season timeline</label>
           <input id="dayInput" type="range" min="0" max="61" value="22" step="1">
           <div class="range-labels" aria-hidden="true"><span>Jul 1</span><span>Aug 1</span><span>Aug 31</span></div>
         </div>
         <div class="clock-control">
-          <label for="clockInput">Time of day <span class="timeline-speed" id="timeHint">5 min / sec</span></label>
-          <input id="clockInput" type="range" min="0" max="1439" value="933" step="1">
+          <label for="clockInput">Time of day</label>
+          <input id="clockInput" type="range" min="0" max="86399" value="55980" step="1">
           <div class="range-labels" aria-hidden="true"><span>12 AM</span><span>Noon</span><span>11:59 PM</span></div>
         </div>
       </div>
@@ -131,7 +143,7 @@
       <p>National situation report totals appear when a report can be matched to the fire. The crew and engine sprites anchor those totals at the incident. Dated incident command maps show planned work areas, mapped fire lines, and other resources. Aviation sheets offer additional context where published. Individual crew GPS is unavailable in the public archive.</p>
       <p class="source-links"><a target="_blank" rel="noopener" href="https://www.nifc.gov/nicc/incident-information/imsr?page=0">Daily reports ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Claremont/Products/" target="_blank" rel="noopener">Claremont map archive ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Crooked/products/" target="_blank" rel="noopener">Crooked map archive ↗</a></p>
       <h3>Aircraft</h3>
-      <p>Aircraft roles are inferred from registrations, types, operators, and tanker-like callsigns. A “near incident” label means an observed position within four statute miles of its reference point. Reception, transponder coverage, and the roster filter create gaps. Drops and fire assignments require separate documentation. The current view uses the same roster and refreshes from live community receivers.</p>
+      <p>Aircraft roles are inferred from registrations, types, operators, and tanker-like callsigns. A “near incident” label means a replay position within four statute miles of its reference point. Replay moves between fixes up to 90 seconds apart. The dashed portion is estimated from the two timestamps. After a longer gap begins, a faded last fix can remain for up to 30 seconds. Drops and fire assignments require separate documentation. The current view uses the same roster and refreshes from live community receivers.</p>
       <p class="source-links"><a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=QXYuEyjfc18">July 23 Claremont water operations ↗</a><a target="_blank" rel="noopener" href="https://www.adsb.lol/docs/open-data/historical">adsb.lol archive ↗</a><a target="_blank" rel="noopener" href="https://adsb.exposed/">ADSB Exposed ↗</a><a target="_blank" rel="noopener" href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0 ↗</a><a href="/data/aircraft.json" download>Aircraft data ↓</a><a href="https://adsb.fi/" target="_blank" rel="noopener">adsb.fi live feed ↗</a></p>
       <h3>Smoke, heat, and wind</h3>
       <p>NOAA heat detections may repeat for the same fire and may miss activity beneath clouds or smoke. The daily smoke layer is a UTC satellite composite of visible plumes, which may be above ground level. Hourly weather comes from six ECMWF IFS reanalysis grid points. Wind arrows point downwind.</p>

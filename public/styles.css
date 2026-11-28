@@ -136,7 +136,9 @@ input[type=range], .layers input { accent-color: var(--pine); }
 .date-readout output { display: block; white-space: nowrap; margin-top: 2px; font: 700 .83rem/1.4 var(--mono); }
 .timeline label { display: block; font-size: .76rem; font-weight: 700; }
 .timeline input { display: block; width: 100%; margin: 3px 0 0; }
-.timeline-speed { color: var(--muted); float: right; font: .66rem var(--mono); padding-top: 2px; }
+.replay-settings { display: flex; gap: 8px; align-items: center; }
+.replay-settings select { border: 1px solid #a0ab92; border-radius: 3px; background: var(--paper); color: var(--pine); padding: 2px 4px; font: 650 .71rem var(--mono); }
+.replay-settings select:focus-visible { outline: 3px solid #e58a40; outline-offset: 2px; }
 .range-labels { display: flex; justify-content: space-between; color: var(--muted); font: .63rem var(--mono); }
 .timeline-footer { border-top: 1px solid #dcded1; display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 7px 16px; font: .68rem var(--mono); color: var(--muted); background: #f7f6ebde; }
 .timeline-footer button { flex: 0 0 auto; }
@@ -154,7 +156,7 @@ dialog::backdrop { background: #122a20a0; }
 @media (max-width: 850px) {
   .masthead { min-height: 75px; padding: 12px 15px; }
   .workspace { grid-template-columns: minmax(0, 1fr) minmax(248px, 285px); }
-  .timeline-main { grid-template-columns: auto minmax(173px, .7fr) minmax(100px, 1fr) minmax(100px, 1fr); gap: 10px; }
+  .timeline-main { grid-template-columns: auto minmax(180px, .7fr) minmax(100px, 1fr) minmax(100px, 1fr); gap: 10px; }
 }
 @media (max-width: 640px) {
   .masthead { min-height: 68px; gap: 9px; }
