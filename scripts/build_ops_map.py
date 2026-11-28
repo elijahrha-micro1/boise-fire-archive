@@ -117,7 +117,8 @@ if __name__ == "__main__":
     sheets = {(incident, day, kind): (incident, slug, day, kind, source)
               for incident, slug, day, kind, source in operations_sources()}
     results = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+    # Each MuPDF renderer needs an isolated process.
+    with concurrent.futures.ProcessPoolExecutor(max_workers=4) as pool:
         jobs = {pool.submit(render, *item): item for item in sheets.values()}
         for job in concurrent.futures.as_completed(jobs):
             try:
