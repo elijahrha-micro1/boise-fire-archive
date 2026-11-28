@@ -36,6 +36,7 @@
         <div id="map" aria-label="Interactive map"></div>
         <p id="mapProblem" class="map-problem" hidden></p>
         <div class="map-top">
+          <button id="focusFire" class="map-button" type="button">Focus fire</button>
           <button id="areaButton" class="map-button" type="button">◎ <span>Full region</span></button>
           <button id="layerButton" class="map-button" type="button" aria-expanded="false" aria-controls="layers"><span aria-hidden="true">▱</span> Layers</button>
         </div>
@@ -43,16 +44,31 @@
           <legend>Map layers</legend>
           <label><input type="checkbox" data-layer="incidents" checked> Incident origins</label>
           <label><input type="checkbox" data-layer="hotspots" checked> Satellite heat detections</label>
-          <label><input type="checkbox" data-layer="perimeters" checked> Dated fire perimeters</label>
+          <label><input type="checkbox" data-layer="perimeters" checked> Mapped fire perimeters</label>
+          <label><input type="checkbox" data-layer="irHeat" checked> Forest Service infrared heat</label>
           <label><input type="checkbox" data-layer="later"> Later mapped footprints</label>
-          <label><input type="checkbox" data-layer="smoke" checked> NOAA smoke extent</label>
-          <label><input type="checkbox" data-layer="wind"> Wind samples</label>
-          <label><input type="checkbox" data-layer="crews" checked> Staffing and engines</label>
-          <label><input type="checkbox" data-layer="operations"> Dated operations maps</label>
+          <label><input type="checkbox" data-layer="smoke"> NOAA smoke extent</label>
+          <label><input type="checkbox" data-layer="wind" checked> Weather stations and wind</label>
+          <label><input type="checkbox" data-layer="crews" checked> Shift divisions and sites</label>
+          <label><input type="checkbox" data-layer="operations"> Original shift sheet</label>
           <label><input type="checkbox" data-layer="aircraft" checked> Aircraft and tracks</label>
-          <label><input type="checkbox" data-layer="effects"> Illustrative water / retardant</label>
+          <label><input type="checkbox" data-layer="effects" checked> Illustrative water / retardant</label>
           <p class="layer-note">Spray animations are illustrations. Track positions come from ADS-B.</p>
         </fieldset>
+        <details id="mapKey" class="map-key" open>
+          <summary>Map key</summary>
+          <div id="fireKey">
+            <div class="key-items">
+              <span><i class="key-perimeter"></i> Fire perimeter</span>
+              <span><i class="key-heat"></i> Infrared heat</span>
+              <span><i class="key-ground"></i> Shift work area</span>
+              <span><i class="key-line"></i> Shift map line</span>
+            </div>
+            <div id="dropNote" class="key-note">Illustrative drops <b class="blue">water</b> / <b class="crimson">retardant</b></div>
+          </div>
+          <ul id="airKey" aria-label="Aircraft and track colors"></ul>
+          <div class="key-note">Dashed track segments are estimated.</div>
+        </details>
         <div class="map-label"><span class="map-live-dot" aria-hidden="true"></span><span id="mapLabel">USGS TOPO</span></div>
       </section>
 
@@ -67,14 +83,20 @@
               <div><span id="acreage">—</span><small id="acreLabel">Reported acres</small></div>
               <div><span id="containment">—</span><small>Containment</small></div>
             </div>
+            <div class="fire-evidence">
+              <p id="fireExtentStatus"></p>
+              <a id="fireExtentSource" target="_blank" rel="noopener" hidden>Source scan ↗</a>
+              <button id="nextSurvey" class="text-button" hidden>Jump to first infrared survey →</button>
+            </div>
           </div>
           <section class="detail-block" aria-labelledby="staffTitle">
             <div class="detail-heading"><h3 id="staffTitle">Ground resources</h3><a id="staffSource" hidden target="_blank" rel="noopener">Daily report ↗</a></div>
             <div id="staffContent"></div>
+            <p id="shiftCoverage" class="detail-note"></p>
             <div id="opsControls" class="ops-controls" hidden>
-              <label for="opsSelect">Official shift map</label>
+              <label for="opsSelect">Original shift sheet</label>
               <select id="opsSelect"></select>
-              <div class="ops-actions"><button id="opsButton" class="text-button">Show on map</button><a id="opsOriginal" target="_blank" rel="noopener">Original PDF ↗</a></div>
+              <div class="ops-actions"><button id="opsButton" class="text-button">Show reference sheet</button><a id="opsOriginal" target="_blank" rel="noopener">Original PDF ↗</a></div>
             </div>
           </section>
           <section class="detail-block" aria-labelledby="weatherTitle">
@@ -137,17 +159,17 @@
     <div class="dialog-body">
       <p id="archiveSummary"></p>
       <h3>Fire and terrain</h3>
-      <p>Federal WFIGS wildfires with a reported origin inside the 50-mile geodesic circle, plus fires with a mapped footprint intersecting it. Includes July and August discoveries and earlier fires with a documented out date in or after July. Dated polygons appear from their captured day, using the most recent version available. Later footprints are an optional retrospective layer. The location archive can omit local responses.</p>
-      <p class="source-links"><a target="_blank" rel="noopener" href="https://www.nifc.gov/fire-information/maps">NIFC / WFIGS ↗</a><a target="_blank" rel="noopener" href="https://www.usgs.gov/faqs/what-are-base-map-services-or-urls-used-national-map">USGS National Map ↗</a></p>
+      <p>Federal WFIGS wildfires with a reported origin inside the 50-mile geodesic circle, plus fires with a mapped footprint intersecting it. Includes July and August discoveries and earlier fires with a documented out date in or after July. Forest Service infrared perimeter and heat geometry is available for Claremont and Crooked. Replay selects the most recent dated survey available for the moment shown. A perimeter shows mapped fire extent. Separate infrared features show surveyed heat. Later WFIGS footprints are optional. The location archive can omit local responses.</p>
+      <p class="source-links"><a target="_blank" rel="noopener" href="https://www.nifc.gov/fire-information/maps">NIFC / WFIGS ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Claremont/IR/" target="_blank" rel="noopener">Claremont IR ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Crooked/IR/" target="_blank" rel="noopener">Crooked IR ↗</a><a href="https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.html" target="_blank" rel="noopener">Census place labels ↗</a><a target="_blank" rel="noopener" href="https://www.usgs.gov/faqs/what-are-base-map-services-or-urls-used-national-map">USGS National Map ↗</a></p>
       <h3>Ground operations</h3>
-      <p>National situation report totals appear when a report can be matched to the fire. The crew and engine sprites anchor those totals at the incident. Dated incident command maps show planned work areas, mapped fire lines, and other resources. Aviation sheets offer additional context where published. Individual crew GPS is unavailable in the public archive.</p>
+      <p>National situation report totals appear when a report can be matched to the fire. Vector markers show published division labels, staging areas, drop points, and helispots where mapped. Some shifts also have traced incident lines. Maps with a day-only label switch on the published date in Boise time. Agency shift sheets document planned work areas. Individual crew GPS and travel tracks are unavailable.</p>
       <p class="source-links"><a target="_blank" rel="noopener" href="https://www.nifc.gov/nicc/incident-information/imsr?page=0">Daily reports ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Claremont/Products/" target="_blank" rel="noopener">Claremont map archive ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Crooked/products/" target="_blank" rel="noopener">Crooked map archive ↗</a></p>
       <h3>Aircraft</h3>
-      <p>Aircraft roles are inferred from registrations, types, operators, and tanker-like callsigns. A “near incident” label means a replay position within four statute miles of its reference point. Replay moves between fixes up to 90 seconds apart. The dashed portion is estimated from the two timestamps. After a longer gap begins, a faded last fix can remain for up to 30 seconds. Drops and fire assignments require separate documentation. The current view uses the same roster and refreshes from live community receivers.</p>
-      <p class="source-links"><a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=QXYuEyjfc18">July 23 Claremont water operations ↗</a><a target="_blank" rel="noopener" href="https://www.adsb.lol/docs/open-data/historical">adsb.lol archive ↗</a><a target="_blank" rel="noopener" href="https://adsb.exposed/">ADSB Exposed ↗</a><a target="_blank" rel="noopener" href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0 ↗</a><a href="/data/aircraft.json" download>Aircraft data ↓</a><a href="https://adsb.fi/" target="_blank" rel="noopener">adsb.fi live feed ↗</a></p>
+      <p>Aircraft roles are inferred from registrations, types, operators, and tanker-like callsigns. Proximity uses the dated perimeter where available, with incident origin as the fallback. A type label describes the aircraft. Flight lead and mission assignments require separate evidence. The Claremont pair N406BT and N418BT are both FAA-registered Canadair CL-215T scoopers. Replay moves between fixes up to 90 seconds apart. The dashed portion is estimated from the two timestamps. After a longer gap begins, a faded last fix can remain for up to 30 seconds. Drops and fire assignments require separate documentation. The current view uses the same roster and refreshes from live community receivers.</p>
+      <p class="source-links"><a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=QXYuEyjfc18">July 23 Claremont water operations ↗</a><a href="https://www.nwcg.gov/publications/pms505" target="_blank" rel="noopener">NWCG lead and flight roles ↗</a><a target="_blank" rel="noopener" href="https://www.adsb.lol/docs/open-data/historical">adsb.lol archive ↗</a><a target="_blank" rel="noopener" href="https://adsb.exposed/">ADSB Exposed ↗</a><a target="_blank" rel="noopener" href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0 ↗</a><a href="/data/aircraft.json" download>Aircraft data ↓</a><a href="https://adsb.fi/" target="_blank" rel="noopener">adsb.fi live feed ↗</a></p>
       <h3>Smoke, heat, and wind</h3>
-      <p>NOAA heat detections may repeat for the same fire and may miss activity beneath clouds or smoke. The daily smoke layer is a UTC satellite composite of visible plumes, which may be above ground level. Hourly weather comes from six ECMWF IFS reanalysis grid points. Wind arrows point downwind.</p>
-      <p class="source-links"><a target="_blank" rel="noopener" href="https://www.ospo.noaa.gov/products/land/hms.html">NOAA Hazard Mapping System ↗</a><a target="_blank" rel="noopener" href="https://open-meteo.com/en/docs/historical-weather-api">Historical weather API ↗</a></p>
+      <p>NOAA heat detections may repeat for the same fire and may miss activity beneath clouds or smoke. The daily smoke layer is a UTC satellite composite of visible plumes, which may be above ground level. Weather combines six hourly ECMWF IFS model points with archived METAR observations at Boise and Mountain Home. Arrows point downwind. The map distinguishes station observations from model estimates.</p>
+      <p class="source-links"><a target="_blank" rel="noopener" href="https://www.ospo.noaa.gov/products/land/hms.html">NOAA Hazard Mapping System ↗</a><a target="_blank" rel="noopener" href="https://open-meteo.com/en/docs/historical-weather-api">Historical weather API ↗</a><a href="https://mesonet.agron.iastate.edu/request/download.phtml" target="_blank" rel="noopener">IEM ASOS archive ↗</a></p>
     </div>
   </dialog>
 </body>
