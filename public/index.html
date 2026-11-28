@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Replay July and August 2026 wildfires and observed firefighting aircraft within 50 miles of Boise, Idaho.">
+  <meta name="description" content="Replay July and August 2026 wildfire activity and observed firefighting aircraft across Idaho and Oregon.">
   <meta name="theme-color" content="#17382d">
   <title>Boise Fire Archive</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='9' fill='%2317382d'/%3E%3Cpath d='M24 8c4 11-5 11 0 18 3-1 5-6 6-8 8 6 10 20-5 22C10 40 10 27 15 21c0 6 4 6 5 6-3-6 1-13 4-19z' fill='%23f49a56'/%3E%3C/svg%3E">
@@ -18,7 +18,7 @@
       <svg viewBox="0 0 48 48" class="brandmark" aria-hidden="true"><path d="M4 35c7-7 13-2 20-8s14-11 20-3M4 42c8-6 16-2 23-8s12-8 17-6M4 20c5-5 8-12 17-13s15 1 23-3M4 27c6-5 11-4 16-10s17-5 24-9" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M23 17c4 6 0 10 3 12 2-1 3-4 3-5 4 4 5 10-3 12-8 0-8-6-6-10l2 3c-1-3 1-8 1-12Z" fill="#ffa758"/></svg>
       <div><p class="kicker">Boise, Idaho</p><h1>Boise Fire Archive</h1></div>
     </div>
-    <p class="masthead-meta">JUL–AUG 2026 <span></span> 50-MILE RADIUS</p>
+    <p class="masthead-meta">JUL–AUG 2026 <span></span> IDAHO + OREGON</p>
     <button id="sourcesButton" class="head-button" aria-haspopup="dialog">Sources <span class="up-right" aria-hidden="true">↗</span></button>
   </header>
 
@@ -27,6 +27,10 @@
       <div class="mode-switch" role="group" aria-label="View mode">
         <button id="archiveMode" aria-pressed="true">Archive replay</button>
         <button id="liveMode" aria-pressed="false"><span class="live-dot"></span> Live aircraft</button>
+      </div>
+      <div class="scope-control">
+        <label for="mapScope">Coverage</label>
+        <select id="mapScope" disabled><option value="boise">Boise area</option><option value="pnw">Idaho + Oregon</option></select>
       </div>
       <div id="statusBanner" class="status-banner" role="status">Loading archive…</div>
     </section>
@@ -48,12 +52,13 @@
           <label><input type="checkbox" data-layer="irHeat" checked> Forest Service infrared heat</label>
           <label><input type="checkbox" data-layer="later"> Later mapped footprints</label>
           <label><input type="checkbox" data-layer="smoke"> NOAA smoke extent</label>
-          <label><input type="checkbox" data-layer="wind" checked> Weather stations and wind</label>
+          <label><input type="checkbox" data-layer="wind" checked> Modeled wind flow</label>
+          <label><input type="checkbox" data-layer="stations" checked> Weather station observations</label>
           <label><input type="checkbox" data-layer="crews" checked> Shift divisions and sites</label>
           <label><input type="checkbox" data-layer="operations"> Original shift sheet</label>
           <label><input type="checkbox" data-layer="aircraft" checked> Aircraft and tracks</label>
           <label><input type="checkbox" data-layer="effects" checked> Illustrative water / retardant</label>
-          <p class="layer-note">Illustrative water plays over the mapped perimeter and within ½ mile of its edge.</p>
+          <p class="layer-note">Illustrative spray plays over the mapped perimeter. Outside it, water reaches ½ mile from the edge and retardant reaches ¼ mile.</p>
         </fieldset>
         <details id="mapKey" class="map-key" open>
           <summary>Map key</summary>
@@ -69,6 +74,10 @@
           <ul id="airKey" aria-label="Aircraft and track colors"></ul>
           <div class="key-note">Dashed track segments are estimated.</div>
         </details>
+        <section id="windLegend" class="wind-legend" aria-label="Modeled wind legend" hidden>
+          <div class="wind-legend-head"><strong>Modeled wind · mph</strong><button id="windProbe" type="button" aria-pressed="false">Wind at point</button></div>
+          <div class="wind-bins"><span>&lt;5</span><span>5–&lt;10</span><span>10–&lt;20</span><span>20+</span></div>
+        </section>
         <div class="map-label"><span class="map-live-dot" aria-hidden="true"></span><span id="mapLabel">USGS TOPO</span></div>
       </section>
 
@@ -115,6 +124,7 @@
           <label class="sr-only" for="incidentSearch">Search incidents</label>
           <input id="incidentSearch" class="search" type="search" placeholder="Search fire, county, or ID">
           <ul id="incidentList"></ul>
+          <button id="moreIncidents" class="text-button" hidden>Show more</button>
         </section>
       </aside>
     </div>
@@ -149,7 +159,7 @@
       <div class="timeline-footer"><span id="dailyCounts">Loading daily records…</span><button id="resetReplay" class="text-button">Return to Claremont ↺</button></div>
     </section>
     <section id="liveFooter" class="timeline live-footer" hidden>
-      <p id="liveCredit">Current observations for the archive roster. Refreshes every five minutes while open.</p>
+      <p id="liveCredit">Current aircraft observations within 50 miles of Boise. Refreshes every five minutes while open.</p>
       <button id="refreshLive" class="text-button">Check again ↻</button>
     </section>
   </main>
@@ -159,16 +169,16 @@
     <div class="dialog-body">
       <p id="archiveSummary"></p>
       <h3>Fire and terrain</h3>
-      <p>Federal WFIGS wildfires with a reported origin inside the 50-mile geodesic circle, plus fires with a mapped footprint intersecting it. Includes July and August discoveries and earlier fires with a documented out date in or after July. Forest Service infrared perimeter and heat geometry is available for Claremont and Crooked. Replay selects the most recent dated survey available for the moment shown. A perimeter shows mapped fire extent. Separate infrared features show surveyed heat. Later WFIGS footprints are optional. The location archive can omit local responses.</p>
+      <p>The replay covers July and August 2026. Choose the 50-mile Boise area or the two-state view. Federal WFIGS records include incident origins and intersecting footprints during the archive window. The replay clock uses Boise time (MDT) in both states. Forest Service infrared surveys and digitized shift work areas are available for Claremont and Crooked. The replay selects the latest dated survey available for the moment shown. Later mapped footprints are optional. The archive can omit local responses.</p>
       <p class="source-links"><a target="_blank" rel="noopener" href="https://www.nifc.gov/fire-information/maps">NIFC / WFIGS ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Claremont/IR/" target="_blank" rel="noopener">Claremont IR ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Crooked/IR/" target="_blank" rel="noopener">Crooked IR ↗</a><a href="https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.html" target="_blank" rel="noopener">Census place labels ↗</a><a target="_blank" rel="noopener" href="https://www.usgs.gov/faqs/what-are-base-map-services-or-urls-used-national-map">USGS National Map ↗</a></p>
       <h3>Ground operations</h3>
       <p>National situation report totals appear when a report can be matched to the fire. Vector markers show published division labels, staging areas, drop points, and helispots where mapped. Some shifts also have traced incident lines. Maps with a day-only label switch on the published date in Boise time. Agency shift sheets document planned work areas. Individual crew GPS and travel tracks are unavailable.</p>
       <p class="source-links"><a target="_blank" rel="noopener" href="https://www.nifc.gov/nicc/incident-information/imsr?page=0">Daily reports ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Claremont/Products/" target="_blank" rel="noopener">Claremont map archive ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Crooked/products/" target="_blank" rel="noopener">Crooked map archive ↗</a></p>
       <h3>Aircraft</h3>
-      <p>Aircraft roles are inferred from registrations, types, operators, and tanker-like callsigns. Proximity uses the dated perimeter where available, with incident origin as the fallback. A type label describes the aircraft. Flight lead and mission assignments require separate evidence. The Claremont pair N406BT and N418BT are both FAA-registered Canadair CL-215T scoopers. Replay moves between fixes up to 90 seconds apart. The dashed portion is estimated from the two timestamps. After a longer gap begins, a faded last fix can remain for up to 30 seconds. Drops and fire assignments require separate documentation. The current view uses the same roster and refreshes from live community receivers.</p>
+      <p>Aircraft roles are inferred from registrations, types, operators, and tanker-like callsigns. Flight lead and mission assignments require separate evidence. The Claremont pair N406BT and N418BT are both FAA-registered Canadair CL-215T scoopers. Replay moves between fixes up to 90 seconds apart. The dashed portion is estimated from the two timestamps. After a longer gap begins, a faded last fix can remain for up to 30 seconds. Spray illustrates proximity to a mapped perimeter. Actual drops require separate documentation. Live aircraft refreshes within 50 miles of Boise. The fire, weather, and shift records are fixed to the archive dates.</p>
       <p class="source-links"><a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=QXYuEyjfc18">July 23 Claremont water operations ↗</a><a href="https://www.nwcg.gov/publications/pms505" target="_blank" rel="noopener">NWCG lead and flight roles ↗</a><a target="_blank" rel="noopener" href="https://www.adsb.lol/docs/open-data/historical">adsb.lol archive ↗</a><a target="_blank" rel="noopener" href="https://adsb.exposed/">ADSB Exposed ↗</a><a target="_blank" rel="noopener" href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0 ↗</a><a href="/data/aircraft.json" download>Aircraft data ↓</a><a href="https://adsb.fi/" target="_blank" rel="noopener">adsb.fi live feed ↗</a></p>
       <h3>Smoke, heat, and wind</h3>
-      <p>NOAA heat detections may repeat for the same fire and may miss activity beneath clouds or smoke. The daily smoke layer is a UTC satellite composite of visible plumes, which may be above ground level. Weather combines six hourly ECMWF IFS model points with archived METAR observations at Boise and Mountain Home. Arrows point downwind. The map distinguishes station observations from model estimates.</p>
+      <p>NOAA heat detections may repeat for the same fire and may miss activity under clouds or smoke. Regional detections are grouped into hourly cells. Daily smoke uses a UTC satellite composite of visible plumes, which may be above ground level. Streamlines show the downwind direction of the hourly ECMWF IFS model at 10 meters. Color indicates speed. Use Wind at point to read an interpolated value. The Boise view uses a denser model grid. Station badges show observed METAR wind.</p>
       <p class="source-links"><a target="_blank" rel="noopener" href="https://www.ospo.noaa.gov/products/land/hms.html">NOAA Hazard Mapping System ↗</a><a target="_blank" rel="noopener" href="https://open-meteo.com/en/docs/historical-weather-api">Historical weather API ↗</a><a href="https://mesonet.agron.iastate.edu/request/download.phtml" target="_blank" rel="noopener">IEM ASOS archive ↗</a></p>
     </div>
   </dialog>

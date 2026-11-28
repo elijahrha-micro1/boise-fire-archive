@@ -152,21 +152,21 @@ def infrared_surveys(incidents):
     return sorted([row for row in rows if row], key=lambda row: row["validFrom"])
 
 
-def station_weather():
+def station_weather(station_names=STATIONS, cache="metar-fire-weather.csv"):
     base = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py"
-    query = [("station", station) for station in STATIONS]
+    query = [("station", station) for station in station_names]
     query += [("data", field) for field in ["tmpf", "relh", "drct", "sknt", "gust"]]
     query += list(dict(year1=2026, month1=7, day1=1, year2=2026, month2=9, day2=1,
                        tz="America/Boise", format="onlycomma", latlon="yes", missing="empty",
                        trace="empty", report_type=3).items())
-    raw = get(base + "?" + urlencode(query), "metar-fire-weather.csv").decode()
+    raw = get(base + "?" + urlencode(query), cache).decode()
     stations = {}
     for row in csv.DictReader(io.StringIO(raw)):
         station, day = row["station"], row["valid"][:10]
         if day not in DAYS:
             continue
         coord = [float(row["lon"]), float(row["lat"])]
-        record = stations.setdefault(station, {"id": "K" + station, "name": STATIONS[station],
+        record = stations.setdefault(station, {"id": "K" + station, "name": station_names[station],
                                                "location": coord, "observations": []})
         hour, minute = map(int, row["valid"][11:].split(":"))
         time = DAYS.index(day) * 86400 + hour * 3600 + minute * 60
@@ -180,7 +180,7 @@ def station_weather():
     return list(stations.values())
 
 
-def census_places():
+def census_places(region=REGION):
     url = ("https://www2.census.gov/geo/docs/maps-data/data/gazetteer/"
            "2026_Gazetteer/2026_Gaz_place_national.zip")
     content = get(url, "census-places-2026.zip")
@@ -191,7 +191,7 @@ def census_places():
             if row["USPS"] not in {"ID", "OR"}:
                 continue
             lon, lat = float(row["INTPTLONG"]), float(row["INTPTLAT"])
-            if not REGION.covers(Point(lon, lat)):
+            if not region.covers(Point(lon, lat)):
                 continue
             name = re.sub(r" (city|CDP|town|village)$", "", row["NAME"])
             if name == "Boise City":

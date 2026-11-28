@@ -1,3 +1,5 @@
+import { windField, windOverlay } from './wind.js';
+
 const E = id => document.getElementById(id);
 const fmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
 const shortDay = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' });
@@ -8,8 +10,9 @@ const daySeconds = 24 * 60 * 60;
 const maxTrackGap = 90;
 const lastFixWindow = 30;
 const waterProximityMiles = 0.5;
+const retardantProximityMiles = 0.25;
 const initial = { day: 22, second: 15 * 3600 + 33 * 60, selected: claremont, opsKind: 'ground' };
-const state = { ...initial, mode: 'archive', flight: null, live: null, playing: false, rate: 10 };
+const state = { ...initial, mode: 'archive', flight: null, live: null, playing: false, rate: 10, scope: 'boise' };
 const shown = {};
 const inputs = Array.from(document.querySelectorAll('#layers input'));
 const current = () => days[state.day];
@@ -75,7 +78,13 @@ function renderError(message) {
   E('mapProblem').hidden = false;
 }
 
-let map, region, placeLayer, archive, ops, days, fires, currentReport, closestSite;
+let map, region, placeLayer, archive, boiseArchive, pnwArchive, ops, days, fires, currentReport;
+let windLayer, windProbeArmed = false, archiveView;
+let directoryLimit = 80;
+const windGrids = new Map();
+const archiveRequests = new Map();
+const regionalTracks = {};
+const regionalHms = { hotspots: {}, smoke: {} };
 let opsChooserKey, displayedOps;
 let archiveAir, airError, liveTimer, replayFrame;
 let mappedPerimeters = new Map();
@@ -160,6 +169,8 @@ function initMap() {
   map.createPane('smoke'); map.getPane('smoke').style.zIndex = 310;
   map.createPane('operations'); map.getPane('operations').style.zIndex = 340;
   map.createPane('fireExtent'); map.getPane('fireExtent').style.zIndex = 385;
+  map.createPane('windFlow'); map.getPane('windFlow').style.zIndex = 398;
+  windLayer = windOverlay(map, map.getPane('windFlow'));
   map.createPane('heat'); map.getPane('heat').style.zIndex = 410;
   map.createPane('trails'); map.getPane('trails').style.zIndex = 415;
   map.createPane('places'); map.getPane('places').style.zIndex = 605;
@@ -171,19 +182,28 @@ function initMap() {
   region = L.geoJSON(archive.region, { interactive: false, style: { color: '#365d45', dashArray: '6 6', weight: 2, fill: false, opacity: .82 } }).addTo(map);
   placeLayer = L.layerGroup().addTo(map);
   drawPlaces();
-  map.on('zoomend', () => { renderHeat(); drawPlaces(); });
+  map.on('zoomend', renderHeat);
+  map.on('moveend', drawPlaces);
+  map.on('click', inspectWind);
 }
-const regionalTowns = new Set(['Boise', 'Nampa', 'Caldwell', 'Meridian', 'Idaho City', 'Mountain Home',
+const overviewTowns = new Set(['Boise', 'Portland', 'Salem', 'Eugene', 'Bend', 'Medford', 'Klamath Falls',
+  'Pendleton', 'Burns', 'Baker City',
+  'La Grande', 'The Dalles', 'Lewiston', 'Moscow', 'Coeur d’Alene', "Coeur d'Alene", 'Sandpoint',
+  'Twin Falls', 'Pocatello', 'Idaho Falls', 'McCall']);
+const regionalTowns = new Set([...overviewTowns, 'Nampa', 'Caldwell', 'Meridian', 'Idaho City', 'Mountain Home',
   'Horseshoe Bend', 'Emmett', 'Parma', 'Nyssa', 'Placerville', 'Garden Valley', 'Marsing']);
 function drawPlaces() {
   placeLayer.clearLayers();
   const zoom = map.getZoom();
+  const bounds = map.getBounds().pad(.16);
   for (const place of archive.places ?? []) {
+    if (state.scope === 'pnw' && zoom < 9 && !overviewTowns.has(place.name)) continue;
     const major = regionalTowns.has(place.name);
     if (!major && (zoom < 11.5 || (!place.city && zoom < 12.5))) continue;
     const label = document.createElement('span');
     label.textContent = place.name;
     const coords = place.name === 'Boise' ? archive.coverage.center : place.location;
+    if (zoom >= 11.5 && state.scope === 'pnw' && !bounds.contains([coords[1], coords[0]])) continue;
     L.marker([coords[1], coords[0]], { pane: 'places', interactive: false, keyboard: false,
       icon: L.divIcon({ className: 'place-icon' + (major ? ' major' : ''), html: label, iconSize: [1, 1], iconAnchor: [0, 0] })
     }).addTo(placeLayer);
@@ -214,6 +234,7 @@ function updateFireEvidence() {
   for (const survey of archive.infrared ?? []) {
     const time = Date.parse(survey.validFrom);
     if (time > stamp) continue;
+    if (!fires.has(survey.id)) continue;
     currentSurveys.set(survey.id, survey);
     if ((mappedPerimeters.get(survey.id)?.time ?? 0) > time) continue;
     mappedPerimeters.set(survey.id, {
@@ -320,6 +341,14 @@ function renderStatic() {
     const selected = item.id === state.selected;
     const hasExtent = shown.perimeters && mappedPerimeters.has(item.id);
     const cls = 'fire-pin' + (hasExtent ? ' footprint-origin' : selected ? ' selected' : Date.parse(item.outAt) <= currentStamp ? ' out' : '');
+    if (state.scope === 'pnw' && !selected) {
+      const icon = L.circleMarker([item.location[1], item.location[0]], {
+        radius: hasExtent ? 2 : 3.4, color: '#fff7e6', fillColor: Date.parse(item.outAt) <= currentStamp ? '#847568' : '#b45932',
+        fillOpacity: hasExtent ? .65 : .88, weight: .75
+      });
+      icon.on('click', () => choose(item.id, false, false)).bindTooltip(item.name).addTo(layers.incidents);
+      continue;
+    }
     const size = hasExtent ? 7 : selected ? 17 : 11;
     const title = hasExtent ? item.name + ' · reported origin' : item.name;
     const marker = L.marker([item.location[1], item.location[0]], {
@@ -332,7 +361,7 @@ function renderStatic() {
   if (shown.later) drawFireExtents(laterPerimeters, true);
   if (shown.irHeat) drawInfraredHeat();
   if (shown.crews) drawWorkAreas(fire);
-  if (shown.smoke) L.geoJSON(archive.smoke[day], {
+  if (shown.smoke && archive.smoke[day]) L.geoJSON(archive.smoke[day], {
     pane: 'smoke',
     style: feature => {
       const density = feature.properties.density?.toLowerCase();
@@ -351,13 +380,14 @@ function renderStatic() {
 }
 function heatRecords() {
   const day = current();
-  return archive.hotspots[day].filter(row => Number(row[2].slice(11, 13)) * 60 + Number(row[2].slice(14, 16)) <= Math.floor(state.second / 60));
+  return (archive.hotspots[day] || []).filter(row => Number(row[2].slice(11, 13)) * 60 + Number(row[2].slice(14, 16)) <= Math.floor(state.second / 60));
 }
 function renderHeat() {
   layers.hotspots.clearLayers();
   if (!shown.hotspots || state.mode !== 'archive') return;
   const grid = new Map();
-  const resolution = map.getZoom() >= 12 ? .004 : .014;
+  const zoom = map.getZoom();
+  const resolution = zoom < 8 ? .24 : zoom < 10 ? .07 : zoom >= 12 ? .004 : .014;
   for (const row of heatRecords()) {
     const key = Math.round(row[0] / resolution) + ',' + Math.round(row[1] / resolution);
     const previous = grid.get(key);
@@ -368,60 +398,85 @@ function renderHeat() {
       pane: 'heat', radius: Math.min(7, 2.6 + Math.log(count)), weight: .7,
       color: '#aa4d10', fillColor: '#f18f32', fillOpacity: .69, opacity: .75
     }).bindPopup(popup('Satellite heat detections', count + ' nearby detections through the selected time',
-      'Latest ' + row[2].slice(11, 16) + ' MDT · ' + row[3])).addTo(layers.hotspots);
+      'Latest mapped detection ' + row[2].slice(11, 16) + ' MDT · ' + row[3])).addTo(layers.hotspots);
   }
+}
+function windHour() {
+  return state.day * 24 + state.second / 3600;
+}
+function windReadout(value) {
+  return value.speed < 0.35 ? 'Calm' : number(value.speed) + ' mph from ' + cardinal(value.from);
+}
+function armWindProbe(active) {
+  if (active) map.closePopup();
+  windProbeArmed = active;
+  E('windProbe').ariaPressed = String(active);
+  E('windProbe').textContent = active ? 'Choose a point' : 'Wind at point';
+  map.getContainer().classList.toggle('wind-probing', active);
+}
+function inspectWind(event) {
+  if (!windProbeArmed) return;
+  armWindProbe(false);
+  const value = windGrids.get(state.scope)?.sample(event.latlng.lat, event.latlng.lng, windHour());
+  const contents = value ? popup('Modeled wind at 10 m', windReadout(value),
+    'From ' + Math.round(value.from) + '° · ' + localClock(state.second) + ' MDT',
+    sourceLink('ECMWF IFS via Open-Meteo', 'https://open-meteo.com/en/docs/historical-weather-api'))
+    : popup('Wind at this point', 'Outside the archived model grid.');
+  L.popup().setLatLng(event.latlng).setContent(contents).openOn(map);
 }
 function weather() {
   const fire = fires.get(state.selected);
   const target = fire?.location || archive.coverage.center;
-  closestSite = archive.weather.reduce((nearest, site) =>
-    !nearest || miles(...site.grid, target) < miles(...nearest.grid, target) ? site : nearest, null);
-  const hour = state.day * 24 + Math.floor(state.second / 3600);
-  layers.wind.clearLayers();
-  for (const site of archive.weather) {
-    const speed = site.hourly.wind_speed_10m[hour];
-    const dir = site.hourly.wind_direction_10m[hour];
-    if (!shown.wind || !Number.isFinite(dir) || !Number.isFinite(speed)) continue;
-    const icon = L.divIcon({ className: 'wind-icon', iconSize: [38, 38], iconAnchor: [19, 19],
-      html: '<span class="wind-arrow" style="transform:rotate(' + (dir + 180) + 'deg)">↑</span>' + Math.round(speed) });
-    L.marker([site.grid[1], site.grid[0]], { icon, title: site.name + ' wind sample' })
-      .bindPopup(popup(site.name + ' · modeled wind', number(speed) + ' mph from ' + cardinal(dir),
-        'Arrow points downwind. Sample at ' + localClock(Math.floor(state.second / 3600) * 3600))).addTo(layers.wind);
-  }
+  const grid = windGrids.get(state.scope);
+  const visibleField = shown.wind && grid;
+  windLayer.set(visibleField, windHour());
+  E('windLegend').hidden = !visibleField;
+  if (!visibleField && windProbeArmed) armWindProbe(false);
   const seasonSecond = state.day * daySeconds + state.second;
   const stationReadings = (archive.stations ?? []).flatMap(station => {
     const row = station.observations[prefix(station.observations, seasonSecond, pointTime) - 1];
     return row && seasonSecond - row[0] <= 90 * 60 ? [{ station, row }] : [];
   });
-  if (shown.wind) for (const { station, row } of stationReadings) {
+  layers.wind.clearLayers();
+  if (shown.stations) for (const { station, row } of stationReadings) {
     const [time, temperature, humidity, direction, speed] = row;
-    const icon = L.divIcon({ className: 'wind-icon station-icon', iconSize: [40, 40], iconAnchor: [20, 20],
-      html: '<span class="wind-arrow" style="transform:rotate(' + (Number.isFinite(direction) ? direction + 180 : 0) +
-        'deg)">' + (Number.isFinite(direction) && speed ? '↑' : '·') + '</span>' + number(speed) });
+    const wind = Number.isFinite(speed) ? number(speed) + ' mph' : 'Wind unreported';
+    const directionText = Number.isFinite(direction) && speed ? ' from ' + cardinal(direction) : '';
+    const icon = L.divIcon({ className: 'station-icon', iconSize: [64, 19], iconAnchor: [10, 9],
+      html: '<span class="station-arrow" style="transform:rotate(' + (Number.isFinite(direction) ? direction + 180 : 0) +
+        'deg)">' + (Number.isFinite(direction) && speed ? '▲' : '·') + '</span><span>' + station.id + '</span>' });
     L.marker([station.location[1], station.location[0]], { icon, title: station.id + ' observed wind' })
-      .bindPopup(popup(station.name + ' · observed METAR',
+      .bindPopup(popup(station.name + ' · observed METAR', wind + directionText,
         localClock(time % daySeconds) + ' MDT · ' + number(temperature) + ' °F · ' + number(humidity) + '% RH',
-        number(speed) + ' mph' + (Number.isFinite(direction) && speed ? ' from ' + cardinal(direction) : ''),
         sourceLink('IEM ASOS archive', 'https://mesonet.agron.iastate.edu/request/download.phtml'))).addTo(layers.wind);
   }
-  E('weatherSite').textContent = closestSite?.name ?? '';
-  if (!closestSite) {
-    E('weatherContent').replaceChildren(p('muted', 'No weather grid sample available.'));
-    return;
+  const model = grid?.sample(target[1], target[0], windHour());
+  const hour = Math.floor(windHour());
+  const nearest = archive.weather.reduce((best, site) =>
+    !best || miles(...site.grid, target) < miles(...best.grid, target) ? site : best, null);
+  const nearby = nearest && miles(...nearest.grid, target) <= 25 ? nearest : null;
+  const content = E('weatherContent');
+  E('weatherSite').textContent = model ? 'Modeled 10 m wind' : nearby?.name ?? '';
+  content.replaceChildren();
+  if (model) content.append(p('weather-reading', windReadout(model)));
+  if (nearby) {
+    const series = nearby.hourly;
+    const reading = number(series.temperature_2m[hour]) + ' °F · ' + number(series.relative_humidity_2m[hour]) + '% RH';
+    const speed = series.wind_speed_10m[hour];
+    const direction = series.wind_direction_10m[hour];
+    if (!model && Number.isFinite(speed) && Number.isFinite(direction)) {
+      content.append(p('weather-reading', number(speed) + ' mph from ' + cardinal(direction)));
+    }
+    content.append(p('detail-note', nearby.name + ' model point · ' + reading + ' · gusts ' + number(series.wind_gusts_10m[hour]) + ' mph'));
   }
-  const hourly = closestSite.hourly;
-  const reading = number(hourly.temperature_2m[hour]) + ' °F · ' + number(hourly.relative_humidity_2m[hour]) + '% RH';
-  const direction = hourly.wind_direction_10m[hour];
-  const wind = number(hourly.wind_speed_10m[hour]) + ' mph' + (Number.isFinite(direction) ? ' from ' + cardinal(direction) : '') +
-    ' · Gusts ' + number(hourly.wind_gusts_10m[hour]) + ' mph';
-  E('weatherContent').replaceChildren(p('weather-reading', reading), p('weather-reading', wind),
-    p('detail-note', 'ECMWF IFS estimate at the nearest grid point.'));
+  if (!model && !nearby) content.append(p('muted', 'No modeled wind available at this location.'));
   const closestObservation = stationReadings.sort((a, b) =>
     miles(...a.station.location, target) - miles(...b.station.location, target))[0];
   if (closestObservation) {
     const { station, row: [time, temperature, , direction, speed] } = closestObservation;
-    E('weatherContent').append(p('detail-note station-reading', station.id + ' observed · ' +
-      localClock(time % daySeconds) + ' · ' + number(temperature) + ' °F · ' + number(speed) + ' mph' +
+    const distance = miles(...station.location, target);
+    content.append(p('detail-note station-reading', station.id + ' observed · ' + number(distance) + ' mi away · ' +
+      localClock(time % daySeconds) + ' MDT · ' + number(temperature) + ' °F · ' + number(speed) + ' mph' +
       (Number.isFinite(direction) && speed ? ' from ' + cardinal(direction) : '')));
   }
 }
@@ -430,7 +485,7 @@ function renderIncident() {
   const day = current();
   currentReport = archive.reports.find(row => row.day === day && row.id === fire.id);
   E('incidentTitle').textContent = fire.name;
-  E('incidentSubtitle').textContent = [fire.county && fire.county + ' County', fire.identifier, fire.distanceMi + ' mi from Boise'].filter(Boolean).join(' · ');
+  E('incidentSubtitle').textContent = [fire.county && fire.county + ' County', fire.identifier, state.scope === 'boise' ? fire.distanceMi + ' mi from Boise' : fire.state?.replace('US-', '')].filter(Boolean).join(' · ');
   E('acreLabel').textContent = currentReport ? 'Acres in daily report' : fire.acreageKind + ' · archive';
   E('acreage').textContent = number(currentReport?.acres ?? fire.acres);
   E('containment').textContent = currentReport ? currentReport.contained + '%' : '—';
@@ -510,10 +565,12 @@ function syncOpsActions() {
 }
 function renderDirectory() {
   const query = E('incidentSearch').value.trim().toLowerCase();
-  const eligible = archive.incidents.filter(fire => !query || [fire.name, fire.county, fire.identifier, fire.officialName].join(' ').toLowerCase().includes(query));
+  const eligible = archive.incidents.filter(fire => !query || [fire.name, fire.county, fire.identifier, fire.officialName,
+    fire.state, fire.state === 'US-OR' ? 'Oregon' : fire.state === 'US-ID' ? 'Idaho' : ''].join(' ').toLowerCase().includes(query));
   if (!query) eligible.sort((a, b) => (b.acres || 0) - (a.acres || 0));
   E('directoryCount').textContent = eligible.length + ' records';
-  E('incidentList').replaceChildren(...eligible.map(fire => {
+  E('moreIncidents').hidden = eligible.length <= directoryLimit;
+  E('incidentList').replaceChildren(...eligible.slice(0, directoryLimit).map(fire => {
     const li = document.createElement('li');
     const button = document.createElement('button');
     button.type = 'button';
@@ -542,21 +599,27 @@ function renderDay() {
   E('dayInput').setAttribute('aria-valuetext', fullDay.format(date(day)));
   renderClock();
   const launches = archive.incidents.filter(item => item.discovery === day).length;
-  const heat = archive.hotspots[day].length;
+  const heat = archive.hotspots[day]?.length;
   const smoke = archive.smoke[day]?.features.length ?? 0;
   const smokeLabel = coverageSets.smoke.has(day) ? number(smoke) + ' smoke shapes' : 'Smoke archive unavailable';
-  E('dailyCounts').textContent = number(launches) + ' fire discoveries · ' + number(heat) + ' heat detections · ' + smokeLabel;
-  E('statusBanner').textContent = '50 mi from Boise · ' + archive.coverage.incidents + ' fire records';
+  const heatLabel = heat === undefined ?
+    (archiveRequests.get('hms-' + day.slice(5, 7)) === 'error' ? 'Regional satellite layer unavailable' : 'Loading regional satellite layer…') :
+    number(heat) + (state.scope === 'pnw' ? ' hourly heat cells' : ' heat detections') + ' · ' + smokeLabel;
+  E('dailyCounts').textContent = number(launches) + ' fire discoveries · ' + heatLabel;
+  E('statusBanner').textContent = (state.scope === 'boise' ? '50 mi from Boise' : 'Idaho and Oregon') +
+    ' · ' + number(archive.coverage.incidents) + ' fire records';
   E('mapLabel').textContent = displayedOps ? 'USGS TOPO + ' + displayDay(day).toUpperCase() + ' OPS' :
     groundShift()?.workAreas?.length && shown.crews ? 'USGS TOPO · ' + displayDay(day).toUpperCase() + ' DAY SHIFT' : 'USGS TOPO';
   E('dropNote').hidden = !shown.effects;
 }
+function tracksAt(day) {
+  return state.scope === 'boise' ? archiveAir?.days[day] : regionalTracks[day];
+}
 function tracksForDay() {
-  if (!archiveAir) return [];
   if (indexedDay === state.day) return dayTracks;
   const registry = new Map();
   for (const offset of [-1, 0, 1]) {
-    for (const track of archiveAir.days[days[state.day + offset]] || []) {
+    for (const track of tracksAt(days[state.day + offset]) || []) {
       let points = track.points;
       if (offset === -1) points = points.filter(point => point[0] >= daySeconds - 1200);
       if (offset === 1) points = points.slice(0, prefix(points, maxTrackGap, point => point[0]));
@@ -657,7 +720,7 @@ function showSpray(track) {
     return false;
   }
   if (track.role === 'Scooper') return track.perimeterMiles <= waterProximityMiles;
-  return track.role === 'Large tanker' && track.perimeterMiles === 0;
+  return track.role === 'Large tanker' && track.perimeterMiles <= retardantProximityMiles;
 }
 function addAircraft(track) {
   const [, lon, lat] = track.point;
@@ -773,17 +836,112 @@ function renderFlights(details = true) {
     const message = !shown.aircraft ? 'The aircraft layer is hidden.' : live ?
       (!state.live ? 'Checking the receiver feed…' : !state.live.available ? 'The current receiver feed is unavailable.' :
         state.live.stale ? 'No recent cached roster matches.' : 'No archive-roster aircraft observed in the area on this check.') :
-      airError ? 'Aircraft archive could not be loaded. Reload the page to retry.' :
-        archiveAir ? 'No matching aircraft at this replay time.' : 'Loading archived tracks…';
+      (state.scope === 'boise' ? airError : archiveRequests.get('air-' + flightWeek(state.day)) === 'error') ?
+        'Aircraft archive could not be loaded. Reload the page to retry.' : tracksAt(current()) ? 'No matching aircraft at this replay time.' : 'Loading archived tracks…';
     if (flightList.textContent !== message) flightList.replaceChildren(p('muted', message));
   }
-  const future = !live && shown.aircraft && archiveAir?.days[current()].some(track => track.points.at(-1)[0] > state.second);
+  const future = !live && shown.aircraft && tracksAt(current())?.some(track => track.points.at(-1)[0] > state.second);
   E('nextAircraft').hidden = !future || visible.length > 0;
+}
+
+function flightWeek(dayIndex) {
+  return days[Math.floor(dayIndex / 7) * 7];
+}
+function requestArchive(key, url, apply, after) {
+  if (archiveRequests.has(key)) return;
+  archiveRequests.set(key, 'loading');
+  load(url).then(apply).then(() => archiveRequests.set(key, 'loaded'), error => {
+    archiveRequests.set(key, 'error');
+    console.warn(error.message);
+  }).finally(after);
+}
+function ensureWind() {
+  const scope = state.scope;
+  requestArchive('wind-' + scope, '/data/' + scope + '-wind.json', data => {
+    windGrids.set(scope, windField(data));
+  }, () => {
+    if (state.mode === 'archive' && state.scope === scope) weather();
+  });
+}
+function ensureRegionalDate() {
+  const month = current().slice(5, 7);
+  requestArchive('hms-' + month, '/data/pnw-hms-' + month + '.json', data => {
+    Object.assign(regionalHms.hotspots, data.hotspots);
+    Object.assign(regionalHms.smoke, data.smoke);
+  }, () => {
+    if (state.mode === 'archive' && state.scope === 'pnw') {
+      lastStaticKey = null;
+      refresh();
+    }
+  });
+  for (const day of new Set([-1, 0, 1].map(offset => flightWeek(state.day + offset)))) {
+    if (!day) continue;
+    requestArchive('air-' + day, '/data/pnw-air-' + day + '.json', data => {
+      Object.assign(regionalTracks, data.days);
+    }, () => {
+      if (state.mode === 'archive' && state.scope === 'pnw') {
+        indexedDay = null;
+        renderFlights();
+      }
+    });
+  }
+}
+
+function setArchive(data) {
+  archive = data;
+  fires = new Map(archive.incidents.map(item => [item.id, item]));
+  coverageSets.reports = new Set(archive.coverage.reportDates);
+  coverageSets.smoke = new Set(archive.coverage.smokeArchiveDates);
+  if (!fires.has(state.selected)) state.selected = claremont;
+  const coverage = archive.coverage;
+  const shifts = ops.filter(row => row.workAreas?.length && fires.has(row.incident)).length;
+  E('archiveSummary').textContent = number(coverage.incidents) + ' wildfire records · ' + number(coverage.footprints) +
+    ' mapped footprints · ' + number(coverage.matchedReports) + ' matched daily staffing rows · ' + shifts + ' digitized shifts.';
+}
+async function changeScope(scope) {
+  if (state.scope === scope || state.mode !== 'archive') return;
+  stopReplay();
+  E('mapScope').disabled = true;
+  try {
+    if (scope === 'pnw' && !pnwArchive) {
+      E('statusBanner').textContent = 'Loading Idaho and Oregon…';
+      const data = await load('/data/pnw.json');
+      pnwArchive = { ...boiseArchive, ...data, ...regionalHms,
+        coverage: { ...boiseArchive.coverage, ...data.coverage } };
+    }
+    if (state.mode !== 'archive') {
+      return;
+    }
+    armWindProbe(false);
+    map.closePopup();
+    state.scope = scope;
+    state.flight = null;
+    for (const [registration, entry] of flightEntries) removeAircraft(registration, entry);
+    indexedDay = null;
+    lastStaticKey = null;
+    directoryLimit = 80;
+    E('incidentSearch').value = '';
+    setArchive(scope === 'boise' ? boiseArchive : pnwArchive);
+    region.clearLayers().addData(archive.region);
+    renderDirectory();
+    drawPlaces();
+    ensureWind();
+    refresh();
+    if (scope === 'pnw') map.fitBounds(region.getBounds(), { padding: [18, 18] });
+    else focusFire();
+  } catch (error) {
+    console.error(error);
+    E('mapScope').value = state.scope;
+    renderError('The regional archive could not load. Try switching coverage again.');
+  } finally {
+    E('mapScope').disabled = state.mode === 'live';
+  }
 }
 
 function refresh() {
   syncLayers();
   if (state.mode === 'archive') {
+    if (state.scope === 'pnw') ensureRegionalDate();
     updateFireEvidence();
     renderOpsChooser();
     renderDay();
@@ -861,7 +1019,7 @@ async function fetchLive() {
   E('statusBanner').textContent = result.sampledAt ?
     (result.stale ? 'Cached check · ' : 'Last check · ') + boiseTime.format(new Date(result.sampledAt)) : 'Current feed unavailable';
   const credit = E('liveCredit');
-  credit.replaceChildren(document.createTextNode('Current observations for the archive roster. Refreshes every five minutes while open.'));
+  credit.replaceChildren(document.createTextNode('Current aircraft observations within 50 miles of Boise. Refreshes every five minutes while open.'));
   if (result.source) {
     credit.append(' Source ', sourceLink(result.source, result.source === 'adsb.fi' ?
       'https://adsb.fi/' : 'https://www.adsb.lol/docs/open-data/api'));
@@ -880,6 +1038,9 @@ function setMode(mode) {
   E('focusFire').hidden = mode === 'live';
   E('fireKey').hidden = mode === 'live';
   E('liveFooter').hidden = mode !== 'live';
+  E('mapScope').disabled = mode === 'live';
+  E('mapScope').value = mode === 'live' ? 'boise' : state.scope;
+  E('windLegend').hidden = mode === 'live';
   E('layers').hidden = true;
   E('layerButton').ariaExpanded = 'false';
   map.closePopup();
@@ -887,18 +1048,26 @@ function setMode(mode) {
   clearInterval(liveTimer);
   if (mode === 'live') {
     for (const layer of Object.values(layers)) layer.clearLayers();
-    E('mapLabel').textContent = 'USGS TOPO · CURRENT AIRCRAFT';
+    E('mapLabel').textContent = 'USGS TOPO · CURRENT BOISE AIRCRAFT';
+    windLayer.set(null, 0);
+    armWindProbe(false);
+    archiveView = [map.getCenter(), map.getZoom()];
+    region.clearLayers().addData(boiseArchive.region);
     map.fitBounds(region.getBounds(), { padding: [18, 18] });
     fetchLive();
     liveTimer = setInterval(fetchLive, 300_000);
   } else {
     lastStaticKey = null;
+    region.clearLayers().addData(archive.region);
     updateFireEvidence();
-    focusFire();
+    if (archiveView) map.setView(...archiveView);
   }
   refresh();
 }
 function wireControls() {
+  E('mapScope').addEventListener('change', event => changeScope(event.target.value));
+  E('windProbe').addEventListener('click', () => armWindProbe(!windProbeArmed));
+  E('moreIncidents').addEventListener('click', () => { directoryLimit += 80; renderDirectory(); });
   E('sourcesButton').addEventListener('click', () => E('sourceDialog').showModal());
   E('closeSources').addEventListener('click', () => E('sourceDialog').close());
   E('focusFire').addEventListener('click', focusFire);
@@ -914,7 +1083,9 @@ function wireControls() {
     refresh();
     focusFire();
   });
-  E('areaButton').addEventListener('click', () => map.fitBounds(region.getBounds(), { padding: [18, 18] }));
+  E('areaButton').addEventListener('click', () => {
+    map.fitBounds(region.getBounds(), { padding: [18, 18] });
+  });
   E('layerButton').addEventListener('click', () => {
     E('layers').hidden = !E('layers').hidden;
     E('layerButton').ariaExpanded = String(!E('layers').hidden);
@@ -937,7 +1108,7 @@ function wireControls() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && state.playing) stopReplay();
   });
-  E('incidentSearch').addEventListener('input', renderDirectory);
+  E('incidentSearch').addEventListener('input', () => { directoryLimit = 80; renderDirectory(); });
   E('playButton').addEventListener('click', toggleReplay);
   E('archiveMode').addEventListener('click', () => setMode('archive'));
   E('liveMode').addEventListener('click', () => setMode('live'));
@@ -961,7 +1132,7 @@ function wireControls() {
     refresh();
   });
   E('nextAircraft').addEventListener('click', () => {
-    const time = Math.min(...archiveAir.days[current()].flatMap(track => {
+    const time = Math.min(...(tracksAt(current()) ?? []).flatMap(track => {
       const next = track.points[prefix(track.points, state.second, pointTime)];
       return next ? [next[0]] : [];
     }));
@@ -980,7 +1151,7 @@ function wireControls() {
   });
 }
 async function main() {
-  [archive, ops] = await Promise.all([
+  [boiseArchive, ops] = await Promise.all([
     load('/data/archive.json?fire=2'),
     load('/data/ops-map.json?format=3').catch(error => {
       console.warn(error.message);
@@ -989,24 +1160,20 @@ async function main() {
   ]);
   if (!Array.isArray(ops)) ops = [];
   if (!window.L) throw new Error('Leaflet could not load.');
-  days = Object.keys(archive.hotspots).sort();
-  fires = new Map(archive.incidents.map(item => [item.id, item]));
-  coverageSets.reports = new Set(archive.coverage.reportDates);
-  coverageSets.smoke = new Set(archive.coverage.smokeArchiveDates);
-  const coverage = archive.coverage;
-  E('archiveSummary').textContent = coverage.incidents + ' wildfire records · ' + coverage.footprints + ' mapped footprints · ' +
-    coverage.matchedReports + ' matched daily staffing rows · ' + (archive.infrared?.length || 0) + ' Forest Service infrared surveys · ' + ops.filter(row => row.workAreas?.length).length + ' digitized shifts. Snapshot built ' + fullDay.format(date(coverage.retrievedOn)) + '.';
+  days = Object.keys(boiseArchive.hotspots).sort();
+  setArchive(boiseArchive);
   initMap();
   if (window.innerWidth < 641) E('mapKey').open = false;
   wireControls();
+  E('mapScope').disabled = false;
   renderDirectory();
   renderAirKey();
   refresh();
   focusFire();
+  ensureWind();
   try {
     archiveAir = await load('/data/aircraft.json');
-    E('archiveSummary').append(' The aviation archive contains ' + number(archiveAir.coverage.observations) +
-      ' positions across ' + archiveAir.coverage.nonemptyDays.length + ' of ' + days.length + ' days.');
+    indexedDay = null;
   } catch (err) {
     airError = err;
     console.error(err);

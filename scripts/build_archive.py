@@ -86,12 +86,12 @@ def features(items):
     return {"type": "FeatureCollection", "features": items}
 
 
-def fetch_wfigs(url, prefix, stem):
+def fetch_wfigs(url, prefix, stem, bounds=BOUNDS):
     sql = (f"{prefix}IncidentTypeCategory='WF' AND "
            f"{prefix}FireDiscoveryDateTime < TIMESTAMP '2026-09-01 06:00:00' AND "
            f"({prefix}FireDiscoveryDateTime >= TIMESTAMP '2026-01-01 00:00:00' OR "
            f"{prefix}FireOutDateTime >= TIMESTAMP '2026-07-01 06:00:00')")
-    params = dict(f="geojson",where=sql,outFields="*",geometry=",".join(map(str,BOUNDS)),
+    params = dict(f="geojson",where=sql,outFields="*",geometry=",".join(map(str,bounds)),
                   geometryType="esriGeometryEnvelope",inSR=4326,outSR=4326,
                   spatialRel="esriSpatialRelIntersects",geometryPrecision=6,
                   orderByFields="OBJECTID ASC",resultRecordCount=1000)
@@ -139,15 +139,15 @@ def incidence(a,prefix):
                 cause=a.get(prefix+"FireCause"))
 
 
-def assemble_fires():
-    p_rows=fetch_wfigs(INCIDENT,"","incidents")
-    a_rows=fetch_wfigs(PERIMETER,"attr_","perimeters")
+def assemble_fires(region=REGION, stem=""):
+    p_rows=fetch_wfigs(INCIDENT,"",stem+"incidents",region.bounds)
+    a_rows=fetch_wfigs(PERIMETER,"attr_",stem+"perimeters",region.bounds)
     out = {}
     polygons=[]
     for row in p_rows:
         a=row["properties"]
         g=row["geometry"]
-        if not g or not incident_id(a,"") or not within_window(a,"") or not REGION.covers(shape(g)):
+        if not g or not incident_id(a,"") or not within_window(a,"") or not region.covers(shape(g)):
             continue
         info=incidence(a,"")
         info["location"]=g["coordinates"][:2]
@@ -159,11 +159,11 @@ def assemble_fires():
         if not k or not row["geometry"] or (k not in out and not within_window(a,"attr_")):
             continue
         geom=polygon_only(make_valid(shape(row["geometry"])))
-        if geom.is_empty or not REGION.intersects(geom):
+        if geom.is_empty or not region.intersects(geom):
             continue
         if k not in out:
             info=incidence(a,"attr_")
-            info.update(id=k,location=list(geom.intersection(REGION).representative_point().coords[0]),locationKind="Perimeter reference point")
+            info.update(id=k,location=list(geom.intersection(region).representative_point().coords[0]),locationKind="Perimeter reference point")
             out[k]=info
         captured=timestamp(a.get("poly_PolygonDateTime"))
         polygons.append(feature(geom.simplify(.00008,preserve_topology=True),dict(id=k,capturedAt=captured,
@@ -177,22 +177,31 @@ def assemble_fires():
     return out,polygons
 
 
-def noaa(day):
+def noaa(day, region=REGION, aggregate=False):
     month=day[5:7]
     stamp=day.replace("-","")
     point_url=f"{HMS}Fire_Points/Text/2026/{month}/hms_fire{stamp}.txt"
     smoke_url=f"{HMS}Smoke_Polygons/Shapefile/2026/{month}/hms_smoke{stamp}.zip"
     hotspots,smoke=[],[]
     point_coverage=smoke_coverage=True
+    west, south, east, north = region.bounds
+    cells = set()
     try:
         raw=get(point_url,f"fire-{stamp}.txt").decode("ascii",errors="replace")
         for row in csv.DictReader(io.StringIO(raw),skipinitialspace=True):
             lon,lat=float(row["Lon"]),float(row["Lat"])
-            if not REGION.covers(Point(lon,lat)):
+            if not (west <= lon <= east and south <= lat <= north):
                 continue
             observed=dt.datetime.strptime(row["YearDay"].strip()+row["Time"].strip().zfill(4),"%Y%j%H%M").replace(tzinfo=dt.UTC).astimezone(MT)
             if observed.date().isoformat() not in DAYS:
                 continue
+            if not region.covers(Point(lon,lat)):
+                continue
+            if aggregate:
+                cell = (round(lon/.025), round(lat/.025), observed.date(), observed.hour)
+                if cell in cells:
+                    continue
+                cells.add(cell)
             hotspots.append([round(lon,5),round(lat,5),observed.isoformat(timespec="minutes"),row.get("Satellite","").strip(),row.get("Method","").strip()])
     except (OSError,ValueError,KeyError) as e:
         print(f"Hotspots {day}: {e}",file=sys.stderr)
@@ -202,11 +211,11 @@ def noaa(day):
         def part(suffix):
             return io.BytesIO(z.read(next(a for a in z.namelist() if a.lower().endswith(suffix))))
         reader=shapefile.Reader(shp=part(".shp"),shx=part(".shx"),dbf=part(".dbf"))
-        bounds=box(*BOUNDS)
+        bounds=box(*region.bounds)
         for item in reader.iterShapeRecords():
             if item.shape.shapeType==0 or not bounds.intersects(box(*item.shape.bbox)):
                 continue
-            geom=polygon_only(make_valid(shape(item.shape.__geo_interface__)).intersection(REGION))
+            geom=polygon_only(make_valid(shape(item.shape.__geo_interface__)).intersection(region))
             if geom.is_empty:
                 continue
             props=item.record.as_dict()
