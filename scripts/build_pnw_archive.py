@@ -23,17 +23,17 @@ STATIONS = {
 }
 
 
-def state_bounds():
+def state_bounds(include_land_area=False):
     data = get(STATES_URL, "us-states-2025-500k.zip")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         def part(ext):
             return io.BytesIO(archive.read(next(name for name in archive.namelist() if name.endswith(ext))))
         with shapefile.Reader(shp=part(".shp"), shx=part(".shx"), dbf=part(".dbf"), encoding="cp1252") as rows:
-            states = [(row.record["NAME"], make_valid(shape(row.shape.__geo_interface__)))
+            states = [(row.record["NAME"], make_valid(shape(row.shape.__geo_interface__)), row.record["ALAND"])
                       for row in rows.iterShapeRecords() if row.record["STUSPS"] in {"ID", "OR"}]
-    region = union_all([geometry for _, geometry in states])
+    region = union_all([geometry for _, geometry, _ in states])
     prepare(region)
-    return states, region
+    return (states if include_land_area else [(name, geom) for name, geom, _ in states]), region
 
 
 def collect():

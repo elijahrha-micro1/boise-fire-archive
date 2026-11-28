@@ -8,6 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 import zipfile
 from urllib.parse import urlencode, urljoin
+from zoneinfo import ZoneInfo
 
 import shapefile
 from pyproj import CRS, Transformer
@@ -31,12 +32,12 @@ def directory(url, cache):
 
 
 def survey_time(text):
-    match = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})\D{1,15}(\d{1,2}):?(\d{2})\s*(MDT|UTC|Z)\b",
+    match = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})\D{1,15}(\d{1,2}):?(\d{2})\s*(MDT|PDT|UTC|Z)\b",
                       text, re.IGNORECASE)
     if match:
         month, day, year, hour, minute, zone = match.groups()
-        return dt.datetime(*map(int, [year, month, day, hour, minute]),
-                           tzinfo=MT if zone.upper() == "MDT" else dt.UTC)
+        zones = {"MDT": MT, "PDT": ZoneInfo("America/Los_Angeles")}
+        return dt.datetime(*map(int, [year, month, day, hour, minute]), tzinfo=zones.get(zone.upper(), dt.UTC))
     return None
 
 
@@ -83,7 +84,7 @@ def read_kml(data, url):
     return [("perimeter", polygon_only(union_all(polygons)), {})], dt.datetime.strptime(stamp, "%Y%m%d_%H%M%S").replace(tzinfo=dt.UTC)
 
 
-def survey(incident, url, slug, folder, siblings):
+def survey(incident, url, slug, folder, siblings, zone=MT, limits=(-118, 42, -114, 45)):
     filename = url.rsplit("/", 1)[-1]
     data = get(url, f"ir-{slug}-{folder}-{filename}")
     local_day = dt.datetime.strptime(folder[:8], "%Y%m%d").date()
@@ -94,6 +95,11 @@ def survey(incident, url, slug, folder, siblings):
         rows = read_shapes(data)
         comments = [meta.get("Comments", "") for kind, _, meta in rows if kind == "perimeter"]
         stamp = next((parsed for comment in comments if (parsed := survey_time(comment))), None)
+        if slug == "coleman":
+            source_time = next((re.match(r"(\d{8}_\d{4})_Coleman(?:%20| )Creek_IR\.zip$", name, re.I) for name in siblings
+                                if re.match(r"\d{8}_\d{4}_Coleman(?:%20| )Creek_IR\.zip$", name, re.I)), None)
+            if source_time:
+                stamp = dt.datetime.strptime(source_time[1], "%Y%m%d_%H%M").replace(tzinfo=zone)
         if stamp is None or slug == "crooked":
             source_time = next((re.match(r"(\d{8}_\d{4})_Crooked_IR\.gdb\.zip$", name) for name in siblings
                                 if re.match(r"\d{8}_\d{4}_Crooked_IR\.gdb\.zip$", name)), None)
@@ -102,7 +108,7 @@ def survey(incident, url, slug, folder, siblings):
         if stamp is None or stamp.year != local_day.year:
             precision = "package-day"
             # A day-only product is eligible after its archive day is complete.
-            stamp = dt.datetime.combine(local_day + dt.timedelta(days=1), dt.time(), tzinfo=MT)
+            stamp = dt.datetime.combine(local_day + dt.timedelta(days=1), dt.time(), tzinfo=zone)
     polygons = [geometry for kind, geometry, _ in rows if kind == "perimeter"]
     if not polygons or stamp is None:
         return None
@@ -110,9 +116,10 @@ def survey(incident, url, slug, folder, siblings):
     if perimeter.is_empty:
         return None
     lon1, lat1, lon2, lat2 = perimeter.bounds
-    if not (-118 < lon1 < lon2 < -114 and 42 < lat1 < lat2 < 45):
-        raise ValueError(f"Unexpected Idaho bounds {perimeter.bounds}")
-    earliest = dt.datetime.combine(local_day, dt.time(), tzinfo=MT)
+    west, south, east, north = limits
+    if not (west < lon1 < lon2 < east and south < lat1 < lat2 < north):
+        raise ValueError(f"Unexpected survey bounds {perimeter.bounds}")
+    earliest = dt.datetime.combine(local_day, dt.time(), tzinfo=zone)
     valid_from = max(stamp, earliest)
     heat = [feature(geometry, {"kind": kind}) for kind, geometry, _ in rows
             if kind != "perimeter" and not geometry.is_empty]
