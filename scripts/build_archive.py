@@ -43,10 +43,10 @@ MAPS = "https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/
 WEATHER = "https://archive-api.open-meteo.com/v1/archive"
 
 
-def get(url, name):
+def get(url, name, timeout=32):
     path = ARCHIVE / name
     if not path.exists():
-        proc = subprocess.run(["curl", "-fsSL", "--retry", "1", "--max-time", "32", url], capture_output=True)
+        proc = subprocess.run(["curl", "-fsSL", "--retry", "1", "--max-time", str(timeout), url], capture_output=True)
         if proc.returncode:
             raise OSError(proc.stderr.decode().strip())
         path.write_bytes(proc.stdout)
