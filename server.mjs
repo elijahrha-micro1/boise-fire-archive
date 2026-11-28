@@ -130,10 +130,10 @@ createServer(async (req, res) => {
   }
   try {
     const url = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
-    if (url === '/api/health') return sendJson(req, res, { status: 'ok', archive: '2026-07–08', region: 'Boise' });
+    if (url === '/api/health') return sendJson(req, res, { status: 'ok', archive: '2026-07–08', region: 'Idaho and Oregon' });
     if (url === '/api/live-aircraft') return sendJson(req, res, await live());
-    if (url !== '/' && url !== '/app.js' && url !== '/styles.css' &&
-        !/^\/data\/(archive|aircraft|ops-map)\.json$/.test(url) &&
+    if (url !== '/' && url !== '/app.js' && url !== '/wind.js' && url !== '/styles.css' &&
+        !/^\/data\/(archive|aircraft|ops-map|pnw|boise-wind|pnw-wind|pnw-hms-0[78]|pnw-air-2026-0[78]-\d{2})\.json$/.test(url) &&
         !/^\/data\/ops-(claremont|crooked)-2026-0[78]-\d{2}-(ground|aviation)\.webp$/.test(url)) {
       res.writeHead(404).end('File not found');
       return;
