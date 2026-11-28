@@ -572,7 +572,14 @@ function wireControls() {
   });
 }
 async function main() {
-  [archive, ops] = await Promise.all([load('/data/archive.json'), load('/data/ops-map.json')]);
+  [archive, ops] = await Promise.all([
+    load('/data/archive.json'),
+    load('/data/ops-map.json?format=2').catch(error => {
+      console.warn(error.message);
+      return [];
+    })
+  ]);
+  if (!Array.isArray(ops)) ops = [];
   if (!window.L) throw new Error('Leaflet could not load.');
   days = Object.keys(archive.hotspots).sort();
   fires = new Map(archive.incidents.map(item => [item.id, item]));
