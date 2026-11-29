@@ -29,14 +29,33 @@ export function footprintOverlay(map, pane) {
   const heat = active.getContext('2d');
   const clip = document.createElement('canvas').getContext('2d');
   const masks = new WeakMap();
+  const projected = new WeakMap();
   let data, options, width, height, bounds, segments = [], pieceCount = 0, lastFrame;
+  let worldSize, offsetX, offsetY;
+
+  function rings(geometry) {
+    if (!projected.has(geometry)) {
+      const rows = [];
+      for (const polygon of polygons(geometry)) for (const ring of polygon) {
+        const row = new Float64Array(ring.length * 2);
+        for (let i = 0; i < ring.length; i++) {
+          const [lon, lat] = ring[i];
+          const sin = Math.sin(lat * Math.PI / 180);
+          row[2 * i] = (lon + 180) / 360;
+          row[2 * i + 1] = .5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI);
+        }
+        rows.push(row);
+      }
+      projected.set(geometry, rows);
+    }
+    return projected.get(geometry);
+  }
 
   function path(context, { geometry }) {
-    for (const polygon of polygons(geometry)) for (const ring of polygon) {
-      for (const [i, [lon, lat]] of ring.entries()) {
-        const { x, y } = map.latLngToContainerPoint([lat, lon]);
-        if (i === 0) context.moveTo(x, y);
-        else context.lineTo(x, y);
+    for (const ring of rings(geometry)) {
+      context.moveTo(ring[0] * worldSize - offsetX, ring[1] * worldSize - offsetY);
+      for (let i = 2; i < ring.length; i += 2) {
+        context.lineTo(ring[i] * worldSize - offsetX, ring[i + 1] * worldSize - offsetY);
       }
       context.closePath();
     }
@@ -154,6 +173,10 @@ export function footprintOverlay(map, pane) {
     canvas.style.width = width + 'px';
     canvas.style.height = height + 'px';
     const origin = map.containerPointToLayerPoint([0, 0]);
+    const pixelOrigin = map.getPixelOrigin();
+    worldSize = 256 * 2 ** map.getZoom();
+    offsetX = pixelOrigin.x + origin.x;
+    offsetY = pixelOrigin.y + origin.y;
     canvas.style.transform = 'translate3d(' + origin.x + 'px,' + origin.y + 'px,0)';
     bounds = map.getBounds().pad(.08);
     setSegments();
