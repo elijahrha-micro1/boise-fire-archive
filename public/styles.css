@@ -103,6 +103,7 @@ input[type=range], .layers input { accent-color: var(--pine); }
 .wind-bins span:nth-child(2) { border-color: #16766a; }
 .wind-bins span:nth-child(3) { border-color: #2665a6; }
 .wind-bins span:nth-child(4) { border-color: #713b95; }
+.exposure-status { margin-top: 4px; color: #962522; }
 .fire-pin { border-radius: 50%; background: #e77843; border: 2px solid #fff7e9; box-shadow: 0 0 0 1px #964019, 0 1px 4px #49372480; }
 .fire-pin.out { background: #7e7664; box-shadow: 0 0 0 1px #5b5241; }
 .fire-pin.selected { background: #b54422; box-shadow: 0 0 0 2px #8e381a, 0 0 0 6px #de754b50; }
@@ -160,6 +161,7 @@ input[type=range], .layers input { accent-color: var(--pine); }
 .key-perimeter { color: #ae3d1c; background: transparent; }
 .key-scar { color: #393b39; background: #656864; }
 .key-growth { color: #655d50; background: #ad9c84; }
+.key-satellite { color: #b56e1b; border-style: dashed !important; background: #f7e6c9; }
 .key-smoke { color: #746b7c; background: #a69eae; }
 .key-heat { color: #7b152e; background: #cf2640; border-radius: 50%; }
 .key-ground { color: #456554; background: #f5db94; border-radius: 2px; }
