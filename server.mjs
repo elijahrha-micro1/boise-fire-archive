@@ -133,8 +133,8 @@ createServer(async (req, res) => {
     if (url === '/api/health') return sendJson(req, res, { status: 'ok', archive: '2026-07–09', region: 'Idaho, Oregon, and Washington' });
     if (url === '/api/live-aircraft') return sendJson(req, res, await live());
     if (url !== '/' && url !== '/app.js' && url !== '/wind.js' && url !== '/fire-growth.js' && url !== '/styles.css' &&
-        !/^\/data\/(archive|aircraft|ops-map|pnw|boise-wind|pnw-wind|boise-fire-growth|pnw-fire-growth|regional-shifts|regional-infrared|washington-infrared-0[789]|pnw-hms-0[789]|pnw-air-2026-0[789]-\d{2})\.json$/.test(url) &&
-        !/^\/data\/ops-(claremont|crooked)-2026-0[789]-\d{2}-(ground|aviation)\.webp$/.test(url)) {
+        !/^\/data\/(archive|aircraft|ops-map|pnw|boise-wind|pnw-wind|boise-fire-growth|pnw-fire-growth|regional-shifts|regional-infrared|regional-weather|washington-(infrared|supplement)-0[789]|pnw-hms-0[789]|pnw-air-2026-0[789]-\d{2})\.json$/.test(url) &&
+        !/^\/data\/ops-(claremont|crooked|kaiser-canyon|coleman-creek)-2026-0[789]-\d{2}-(ground|aviation)\.webp$/.test(url)) {
       res.writeHead(404).end('File not found');
       return;
     }

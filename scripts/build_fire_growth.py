@@ -146,6 +146,7 @@ if __name__ == "__main__":
     build("boise", boise, boise["infrared"], [("Boise area", zone, zone.area)])
     states, _ = state_bounds(include_land_area=True)
     jurisdictions = [(name, project(geom, EQUAL_AREA), land) for name, geom, land in states]
-    regional_ir = ["regional-infrared.json", *(f"washington-infrared-{month}.json" for month in ("07", "08", "09"))]
+    regional_ir = ["regional-infrared.json", *(f"washington-{kind}-{month}.json"
+                   for kind in ("infrared", "supplement") for month in ("07", "08", "09"))]
     surveys = boise["infrared"] + [row for name in regional_ir if (OUT / name).exists() for row in read(name)]
     build("pnw", read("pnw.json"), surveys, jurisdictions)
