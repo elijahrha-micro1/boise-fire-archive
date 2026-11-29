@@ -160,6 +160,7 @@ input[type=range], .layers input { accent-color: var(--pine); }
 .key-perimeter { color: #ae3d1c; background: transparent; }
 .key-scar { color: #393b39; background: #656864; }
 .key-growth { color: #655d50; background: #ad9c84; }
+.key-smoke { color: #746b7c; background: #a69eae; }
 .key-heat { color: #7b152e; background: #cf2640; border-radius: 50%; }
 .key-ground { color: #456554; background: #f5db94; border-radius: 2px; }
 .key-items .key-line { height: 2px; color: #40655d; background: #40655d; }
