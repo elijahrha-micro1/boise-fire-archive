@@ -21,14 +21,19 @@ PUBLIC = "https://ftp.wildfire.gov/public/incident_specific_maps/"
 OREGON = PUBLIC + "pacific_nw/2026_Incidents_Oregon/"
 WASHINGTON = PUBLIC + "pacific_nw/2026_Incidents_Washington/"
 IDAHO = PUBLIC + "great_basin/2026/"
+NORTHERN_ROCKIES = PUBLIC + "n_rockies/2026/"
 MAPS = [
     ("2026-ORVAD-260201", OREGON + "2026_BigGrass/", "ops_overview",
      ["0729", "0731", "0802", "0804", "0806", "0809", "0812", "0816", "0820", "0824"]),
     ("2026-ORBUD-002696", OREGON + "2026_ColemanCreek/Products/Daily%20Products/", "ops_arch",
      ["0729", "0731", "0802", "0804", "0806", "0809", "0812", "0816", "0820", "0824"]),
+    ("2026-ORMHF-000688", OREGON + "2026_Grasshopper/GIS/", ("ops_arche_land_", "ops_grasshopper_"),
+     ["0820", "0826", "0901", "0905", "0910", "0915", "0917", "0918", "0922", "0924", "0927", "0930"]),
+    ("2026-IDIPF-000347", NORTHERN_ROCKIES + "2026_UpperSmith/Products/", "ops_arch_e_",
+     ["0715", "0720", "0731", "0805", "0810", "0815", "0820", "0825", "0901"]),
     ("2026-IDSCF-260103", IDAHO + "2026_Doublesprings/Products/", "doublespringsfiree081326.pdf", ["0813"]),
     ("2026-IDBOF-000958", IDAHO + "2026_Crooked/products/", "ops_arch",
-     ["0901", "0903", "0905", "0907", "0909", "0911", "0913"]),
+     ["0901", "0903", "0905", "0907", "0909", "0911", "0912", "0913", "0914", "0916"]),
     ("2026-WAOWF-260406", WASHINGTON + "2026_LittleGiant/Maps/", ("ops_overview", "ops_arch"),
      ["0724", "0728", "0801", "0806", "0814", "0819", "0825", "0904", "0909", "0917", "0924", "0930"]),
     ("2026-WAGPF-000827", WASHINGTON + "2026_Backbone/Products/", "ops_arch_e_land",
@@ -52,7 +57,7 @@ MAPS = [
     ("2026-WAOWF-260420", WASHINGTON + "2026_ThreeQueens/Products/", ("ops_overview", "ops_arch_e"),
      ["0826", "0831", "0905", "0912", "0918", "0924"]),
 ]
-DIVISION = re.compile(r"DIV(?:ISION)?[ .]+([A-Z]{1,3}(?:[/–-][A-Z]{1,3})?)$")
+DIVISION = re.compile(r"DIV(?:ISION)?[ .]+([A-Z]{1,3}(?:[/–-][A-Z]{1,3}){0,2})$")
 BRANCH = re.compile(r"BRANCH[ .]+([IVXLC]{1,6}|[0-9]{1,2})$")
 SITE = re.compile(r"(DP|H)[ -]+([1-9][0-9]{0,3})$")
 REFERENCE_SHEETS = {
@@ -119,11 +124,16 @@ def collect(task, recognizer):
     key = "regional-shift-" + identifier.lower() + "-" + day
     folder = urljoin(root, "2026" + day + "/")
     try:
+        if identifier == "2026-ORMHF-000688" and day == "0905":
+            folder = urljoin(folder, "NightExports/")
         links = [name for name in read_index(folder, key + ".html")
                  if name.lower().startswith(prefix) and name.lower().endswith(".pdf")]
         if identifier.startswith("2026-WA"):
             unit = identifier.replace("-", "")[4:].lower()
             links = [name for name in links if unit in name.lower() and "night" not in name.lower()]
+        elif identifier == "2026-ORMHF-000688":
+            links = [name for name in links if "grasshopper" in name.lower() and
+                     name.lower().endswith((f"_{day}_day.pdf", f"_{day}.pdf"))]
         if not links:
             return None
         # Prefer the day overview over a newer repair or evening product.
