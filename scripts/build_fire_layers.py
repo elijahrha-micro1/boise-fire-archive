@@ -15,7 +15,7 @@ from pyproj import CRS, Transformer
 from shapely import make_valid, transform, union_all
 from shapely.geometry import Point, Polygon, shape
 
-from build_archive import DAYS, MAPS, MT, OUT, REGION, feature, features, get, polygon_only, write
+from build_archive import AFTER_END, DAYS, MAPS, MT, OUT, REGION, feature, features, get, polygon_only, write
 
 PRODUCTS = {
     "heatperimeter": "perimeter",
@@ -100,6 +100,11 @@ def survey(incident, url, slug, folder, siblings, zone=MT, limits=(-118, 42, -11
                                 if re.match(r"\d{8}_\d{4}_Coleman(?:%20| )Creek_IR\.zip$", name, re.I)), None)
             if source_time:
                 stamp = dt.datetime.strptime(source_time[1], "%Y%m%d_%H%M").replace(tzinfo=zone)
+        if stamp is None and zone.key == "America/Los_Angeles":
+            capture = next((match for name in siblings if name.lower().endswith(".zip") and
+                            (match := re.match(r"(\d{8}_\d{4})_", name))), None)
+            if capture:
+                stamp = dt.datetime.strptime(capture[1], "%Y%m%d_%H%M").replace(tzinfo=zone)
         if stamp is None or slug == "crooked":
             source_time = next((re.match(r"(\d{8}_\d{4})_Crooked_IR\.gdb\.zip$", name) for name in siblings
                                 if re.match(r"\d{8}_\d{4}_Crooked_IR\.gdb\.zip$", name)), None)
@@ -143,8 +148,8 @@ def infrared_surveys(incidents):
         incident = next(fire["id"] for fire in incidents if fire["name"] == name)
         slug = name.lower()
         root = urljoin(MAPS, path)
-        for directory_name in directory(root, f"ir-{slug}-index.html"):
-            if not re.fullmatch(r"20260[78]\d\d(?:_[\w-]+)?/", directory_name):
+        for directory_name in directory(root, f"ir-{slug}-index-{DAYS[-1]}.html"):
+            if not re.fullmatch(r"20260[789]\d\d(?:_[\w-]+)?/", directory_name):
                 continue
             folder = directory_name.rstrip("/")
             base = urljoin(root, directory_name)
@@ -159,14 +164,15 @@ def infrared_surveys(incidents):
     return sorted([row for row in rows if row], key=lambda row: row["validFrom"])
 
 
-def station_weather(station_names=STATIONS, cache="metar-fire-weather.csv"):
+def station_weather(station_names=STATIONS, cache="metar-fire-weather"):
     base = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py"
     query = [("station", station) for station in station_names]
     query += [("data", field) for field in ["tmpf", "relh", "drct", "sknt", "gust"]]
-    query += list(dict(year1=2026, month1=7, day1=1, year2=2026, month2=9, day2=1,
+    end = dt.date.fromisoformat(AFTER_END)
+    query += list(dict(year1=2026, month1=7, day1=1, year2=end.year, month2=end.month, day2=end.day,
                        tz="America/Boise", format="onlycomma", latlon="yes", missing="empty",
                        trace="empty", report_type=3).items())
-    raw = get(base + "?" + urlencode(query), cache).decode()
+    raw = get(base + "?" + urlencode(query), f"{cache}-{end}.csv", timeout=65).decode()
     stations = {}
     for row in csv.DictReader(io.StringIO(raw)):
         station, day = row["station"], row["valid"][:10]
@@ -195,7 +201,7 @@ def census_places(region=REGION):
     with zipfile.ZipFile(io.BytesIO(content)) as data:
         raw = data.read(data.namelist()[0]).decode("utf-8-sig")
         for row in csv.DictReader(io.StringIO(raw), delimiter="|"):
-            if row["USPS"] not in {"ID", "OR"}:
+            if row["USPS"] not in {"ID", "OR", "WA"}:
                 continue
             lon, lat = float(row["INTPTLONG"]), float(row["INTPTLAT"])
             if not region.covers(Point(lon, lat)):

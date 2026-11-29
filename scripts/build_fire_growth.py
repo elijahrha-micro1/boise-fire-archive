@@ -9,7 +9,7 @@ import json
 import numpy as np
 from PIL import Image
 from pyproj import Transformer
-from shapely import contains_xy, distance, make_valid, points, transform, union_all
+from shapely import STRtree, contains_xy, get_coordinates, get_parts, linestrings, make_valid, points, transform, union_all
 from shapely.geometry import Polygon, shape
 
 from build_archive import END, MT, OUT, REGION, polygon_only, write
@@ -70,7 +70,15 @@ def growth_mask(previous, expansion):
     inside = contains_xy(estimate, x, y)
     if not inside.any():
         return None
-    delta = distance(points(x[inside], y[inside]), source)
+    edges = []
+    for ring in get_parts(source.boundary):
+        coords = get_coordinates(ring)
+        edges.append(np.stack((coords[:-1], coords[1:]), axis=1))
+    index = STRtree(linestrings(np.concatenate(edges)))
+    positions = points(x[inside], y[inside])
+    nearest, lengths = index.query_nearest(positions, all_matches=False, return_distance=True)
+    delta = np.empty(len(positions))
+    delta[nearest[0]] = lengths
     arrival = np.zeros((h, w), dtype=np.uint8)
     arrival[inside] = np.clip(1 + np.round(delta / max(delta.max(), 1) * 253), 1, 254).astype(np.uint8)
     image = BytesIO()
@@ -105,14 +113,19 @@ def build(scope, data, surveys, jurisdictions):
                 accumulated = accumulated.union(additional)
             last = (stamp, current)
     pieces, stats = [], []
-    all_mapped = Polygon()
     totals = [0.0] * len(jurisdictions)
-    for stamp, shapes in sorted(events.items()):
-        new = polygon_only(make_valid(union_all(shapes).difference(all_mapped)))
+    timeline = sorted(events.items())
+    mapped = [union_all(shapes) for _, shapes in timeline]
+    spatial = STRtree(mapped)
+    print(scope, len(timeline), "footprint events to measure", flush=True)
+    for index, (stamp, _) in enumerate(timeline):
+        extent = mapped[index]
+        # Only earlier geometry touching this event can affect its incremental area.
+        overlap = [mapped[i] for i in spatial.query(extent, predicate="intersects") if i < index]
+        new = polygon_only(make_valid(extent.difference(union_all(overlap)))) if overlap else extent
         if new.is_empty:
             continue
         pieces.append([stamp, json_geometry(new)])
-        all_mapped = all_mapped.union(new)
         for i, (_, zone, _) in enumerate(jurisdictions):
             totals[i] += new.intersection(zone).area
         stats.append([stamp, *[round(acres / ACRE, 3) for acres in totals]])
@@ -133,6 +146,6 @@ if __name__ == "__main__":
     build("boise", boise, boise["infrared"], [("Boise area", zone, zone.area)])
     states, _ = state_bounds(include_land_area=True)
     jurisdictions = [(name, project(geom, EQUAL_AREA), land) for name, geom, land in states]
-    regional_ir = OUT / "regional-infrared.json"
-    surveys = boise["infrared"] + (read(regional_ir.name) if regional_ir.exists() else [])
+    regional_ir = ["regional-infrared.json", *(f"washington-infrared-{month}.json" for month in ("07", "08", "09"))]
+    surveys = boise["infrared"] + [row for name in regional_ir if (OUT / name).exists() for row in read(name)]
     build("pnw", read("pnw.json"), surveys, jurisdictions)

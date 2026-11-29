@@ -18,20 +18,24 @@ HOURS = len(DAYS) * 24
 
 
 def fetch_batch(job):
-    name, index, coordinates = job
+    name, index, coordinates, first, last = job
     lng, lat = zip(*coordinates)
     fields = "wind_speed_10m,wind_direction_10m"
     query = dict(latitude=",".join(str(y) for y in lat), longitude=",".join(str(x) for x in lng),
                  elevation=",".join(["nan"] * len(coordinates)), cell_selection="nearest",
-                 start_date=DAYS[0], end_date=DAYS[-1], hourly=fields,
+                 start_date=first, end_date=last, hourly=fields,
                  timezone="America/Boise", wind_speed_unit="mph", models="ecmwf_ifs")
-    response = json.loads(get(WEATHER + "?" + urlencode(query), f"wind-grid-v1-{name}-{index}.json", timeout=45))
+    cache = f"wind-grid-v1-{name}-{index}"
+    if (first, last) != ("2026-07-01", "2026-08-31"):
+        cache += f"-{first}-{last}"
+    response = json.loads(get(WEATHER + "?" + urlencode(query), cache + ".json", timeout=65))
     locations = response if isinstance(response, list) else [response]
     if len(locations) != len(coordinates):
         raise ValueError(f"Expected {len(coordinates)} locations in {name} batch {index}")
     for location in locations:
         hours = location["hourly"]
-        if hours["time"][0] != DAYS[0] + "T00:00" or len(hours["time"]) != HOURS:
+        expected = sum(first <= day <= last for day in DAYS) * 24
+        if hours["time"][0] != first + "T00:00" or len(hours["time"]) != expected:
             raise ValueError(f"Time axis is incomplete in {name} batch {index}")
         vectors = []
         for speed, direction in zip(hours["wind_speed_10m"], hours["wind_direction_10m"], strict=True):
@@ -47,10 +51,15 @@ def build(name):
     west, south, dx, dy, nx, ny = GRIDS[name]
     coords = [(round(west + dx*x, 5), round(south + dy*y, 5)) for y in range(ny) for x in range(nx)]
     batch = 12
-    jobs = [(name, i, coords[i:i+batch]) for i in range(0, len(coords), batch)]
+    blocks = [(DAYS[0], "2026-08-31"), ("2026-09-01", DAYS[-1])]
+    raw = array.array("h")
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        locations = [location for chunk in pool.map(lambda job: list(fetch_batch(job)), jobs) for location in chunk]
-    raw = array.array("h", (component for hour in zip(*locations, strict=True) for vector in hour for component in vector))
+        for first, last in blocks:
+            jobs = [(name, i, coords[i:i+batch], first, last) for i in range(0, len(coords), batch)]
+            locations = [location for chunk in pool.map(lambda job: list(fetch_batch(job)), jobs) for location in chunk]
+            raw.extend(component for hour in zip(*locations, strict=True) for vector in hour for component in vector)
+    if len(raw) != HOURS * nx * ny * 2:
+        raise ValueError(f"Wind grid {name} has incomplete coverage")
     if sys.byteorder != "little":
         raw.byteswap()
     write(name + "-wind.json", dict(west=west, south=south, dx=dx, dy=dy, nx=nx, ny=ny,
