@@ -90,6 +90,7 @@ input[type=range], .layers input { accent-color: var(--pine); }
 .work-symbol.branch { background: #e6edda; border-color: #637439; }
 .work-symbol.drop-point { font: 800 10px var(--mono); color: #36566d; border-color: #788fa1; }
 .work-label.leaflet-tooltip { font: 750 .72rem var(--mono); padding: 3px 6px; background: #faf8e9; color: #213d31; border-color: #8a9d87; box-shadow: 0 1px 3px #182b2333; }
+#shiftRange:empty { display: none; }
 .wind-flow { position: absolute; left: 0; top: 0; pointer-events: none; }
 .fire-surface { position: absolute; left: 0; top: 0; pointer-events: none; }
 #map.wind-probing { cursor: crosshair; }

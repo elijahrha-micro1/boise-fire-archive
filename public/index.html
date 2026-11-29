@@ -121,6 +121,7 @@
             <div class="detail-heading"><h3 id="staffTitle">Ground resources</h3><a id="staffSource" hidden target="_blank" rel="noopener">Daily report ↗</a></div>
             <div id="staffContent"></div>
             <p id="shiftCoverage" class="detail-note"></p>
+            <p id="shiftRange" class="muted"></p>
             <a id="shiftSource" class="shift-source" target="_blank" rel="noopener" hidden>Published shift map ↗</a>
             <button id="nextShift" class="text-button" hidden>Jump to mapped shift →</button>
             <div id="opsControls" class="ops-controls" hidden>
@@ -207,7 +208,7 @@
       <p>Orange-red fill marks inferred activity around recent satellite detections within a dated perimeter. Detections outside a dated perimeter remain points. The satellite window is six hours and the infrared layer can show surveys up to 36 hours old. The painted area is an estimate around detected heat.</p>
       <p>NOAA heat detections may repeat for the same fire and may miss activity under clouds or smoke. Regional detections are grouped into hourly cells. The gray-violet smoke layer is on by default. Smoke appears during the satellite observation window listed by NOAA. Those polygons show visible plumes, which can drift far from their source. Streamlines show downwind flow from the hourly ECMWF IFS model at 10 meters. Station badges show observed METAR readings.</p>
       <p>The optional near-surface smoke layer uses NOAA HRRR analyses sampled every six hours. It shows modeled smoke around 8 m above ground. Darker areas indicate higher concentrations, with display opacity increasing from roughly 3 to 200 µg/m³. The layer has separate timing from the visible smoke polygons.</p>
-      <p>Red wind flow screens up to five miles beyond the selected fire. The screen uses wind speed and direction, Mapzen terrain elevation, and 2025 Annual NLCD. Bare ground and downhill terrain reduce reach. Open water and permanent ice break modeled surface spread. Treat the red flow as directional exposure only. Fire behavior and ember spotting can differ.</p>
+      <p>Red wind arrows screen up to five miles beyond the selected fire. The screen uses wind speed and direction, Mapzen terrain elevation, and 2025 Annual NLCD. Bare ground and downhill terrain reduce reach. Open water and permanent ice break modeled surface spread. Treat the red flow as directional exposure only. Fire behavior and ember spotting can differ.</p>
       <p class="source-links"><a href="https://gis.earthdata.nasa.gov/portal/home/item.html?id=e2e14a2a640b404c903976b2fb4467f8" target="_blank" rel="noopener">NASA FEDS ↗</a><a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Mapzen elevation ↗</a><a href="https://www.mrlc.gov/data/project/annual-nlcd" target="_blank" rel="noopener">Annual NLCD ↗</a><a target="_blank" rel="noopener" href="https://www.ospo.noaa.gov/products/land/hms.html">NOAA Hazard Mapping System ↗</a><a href="https://mesowest.utah.edu/html/hrrr/" target="_blank" rel="noopener">NOAA HRRR archive ↗</a><a target="_blank" rel="noopener" href="https://open-meteo.com/en/docs/historical-weather-api">Historical weather API ↗</a><a href="https://mesonet.agron.iastate.edu/request/download.phtml" target="_blank" rel="noopener">IEM ASOS archive ↗</a></p>
     </div>
   </dialog>

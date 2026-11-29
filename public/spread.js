@@ -65,6 +65,7 @@ export function downwindFootprint({ geometry, bounds }, size, terrainAt, windAt)
   const polygons = geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
 
   // Rasterize polygon interiors, including holes. Reach starts at the outside edge.
+  let hasInterior = false;
   for (let y = 0; y < height; y++) {
     const lat = latAt(y);
     for (const polygon of polygons) {
@@ -78,9 +79,19 @@ export function downwindFootprint({ geometry, bounds }, size, terrainAt, windAt)
       for (let i = 1; i < cuts.length; i += 2) {
         const first = Math.max(0, Math.ceil(cuts[i - 1] * size - x0 - .5));
         const end = Math.min(width, Math.ceil(cuts[i] * size - x0 - .5));
-        inside.fill(1, index(first, y), index(end, y));
+        if (first < end) {
+          inside.fill(1, index(first, y), index(end, y));
+          hasInterior = true;
+        }
       }
     }
+  }
+
+  // A footprint smaller than one cell can miss all cell centers.
+  if (!hasInterior) for (const [ring] of polygons) for (const [lon, lat] of ring) {
+    const x = Math.floor(lon * size) - x0;
+    const y = Math.floor(lat * size) - y0;
+    inside[index(x, y)] = 1;
   }
 
   const dy = metersPerDegree / size;
@@ -125,9 +136,16 @@ export function downwindFootprint({ geometry, bounds }, size, terrainAt, windAt)
     }
   }
   if (!found) return null;
-  return (lat, lon) => {
-    const x = Math.floor(lon * size) - x0;
-    const y = Math.floor(lat * size) - y0;
-    return isValid(x, y) && risk[index(x, y)] === 1;
+  return {
+    windAt,
+    *pointsIn(view) {
+      const west = Math.max(0, Math.floor(view.getWest() * size) - x0);
+      const south = Math.max(0, Math.floor(view.getSouth() * size) - y0);
+      const east = Math.min(width - 1, Math.floor(view.getEast() * size) - x0);
+      const north = Math.min(height - 1, Math.floor(view.getNorth() * size) - y0);
+      for (let y = south; y <= north; y++) for (let x = west; x <= east; x++) {
+        if (risk[index(x, y)]) yield [latAt(y), lonAt(x)];
+      }
+    }
   };
 }
