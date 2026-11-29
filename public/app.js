@@ -2,6 +2,7 @@ import { windField, windOverlay } from './wind.js';
 import { containsPoint, footprintOverlay, mapShape } from './fire-growth.js';
 
 const E = id => document.getElementById(id);
+const archiveVersion = '2026-september-state-layers';
 const fmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
 const shortDay = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' });
 const fullDay = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
@@ -59,7 +60,9 @@ function popup(title, ...lines) {
   return el;
 }
 async function load(url) {
-  const response = await fetch(url);
+  const request = new URL(url, location.href);
+  if (request.pathname.startsWith('/data/')) request.searchParams.set('version', archiveVersion);
+  const response = await fetch(request);
   if (!response.ok) throw new Error(url + ' returned ' + response.status);
   return response.json();
 }
