@@ -8,7 +8,7 @@ import math
 from urllib.parse import urlencode
 
 from shapely.geometry import Point
-from build_archive import REGION, DAYS, MT, get, write
+from build_archive import AFTER_END, REGION, DAYS, MT, get, write
 
 HOST = "https://kvzqttvc2n.eu-west-1.aws.clickhouse-staging.com/"
 
@@ -76,5 +76,12 @@ def collect(region, first, last, cache):
 
 if __name__ == "__main__":
     archive = collect(REGION, DAYS[0], "2026-09-01", "aircraft-observations.json")
+    september = collect(REGION, "2026-09-01", AFTER_END, f"aircraft-september-{AFTER_END}.json")
+    archive["days"].update(september["days"])
+    coverage = archive["coverage"]
+    coverage["archiveDays"] = sorted(archive["days"])
+    coverage["nonemptyDays"] = [day for day, tracks in archive["days"].items() if tracks]
+    coverage["aircraft"] = len({track["registration"] for tracks in archive["days"].values() for track in tracks})
+    coverage["observations"] += september["coverage"]["observations"]
     write("aircraft.json", archive)
     print(f"{archive['coverage']['observations']:,} ADS-B positions.")

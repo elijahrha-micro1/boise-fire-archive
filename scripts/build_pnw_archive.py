@@ -1,4 +1,4 @@
-"""Archive public fire and weather coverage for the Idaho–Oregon region."""
+"""Archive public fire and weather coverage for Idaho, Oregon, and Washington."""
 
 import concurrent.futures
 import io
@@ -9,7 +9,7 @@ import shapefile
 from shapely import make_valid, prepare, union_all
 from shapely.geometry import shape
 
-from build_archive import (DAYS, INCIDENT, PERIMETER, assemble_fires, feature, features,
+from build_archive import (AFTER_END, DAYS, INCIDENT, PERIMETER, assemble_fires, feature, features,
                            get, match_report, noaa, report, report_index, write)
 from build_fire_layers import census_places, station_weather
 
@@ -20,6 +20,10 @@ STATIONS = {
     "PDT": "Pendleton Eastern Oregon", "BKE": "Baker City", "LMT": "Klamath Falls",
     "MYL": "McCall", "LWS": "Lewiston", "COE": "Coeur d’Alene", "PIH": "Pocatello",
     "TWF": "Twin Falls", "IDA": "Idaho Falls", "SUN": "Friedman Memorial", "BYI": "Burley",
+    "SEA": "Seattle–Tacoma International", "OLM": "Olympia Regional", "CLM": "Port Angeles",
+    "BLI": "Bellingham International", "GEG": "Spokane International", "YKM": "Yakima Air Terminal",
+    "EAT": "Wenatchee Pangborn Memorial", "PSC": "Tri-Cities Airport", "OMK": "Omak Airport",
+    "ALW": "Walla Walla Regional", "HQM": "Hoquiam Bowerman",
 }
 
 
@@ -30,7 +34,8 @@ def state_bounds(include_land_area=False):
             return io.BytesIO(archive.read(next(name for name in archive.namelist() if name.endswith(ext))))
         with shapefile.Reader(shp=part(".shp"), shx=part(".shx"), dbf=part(".dbf"), encoding="cp1252") as rows:
             states = [(row.record["NAME"], make_valid(shape(row.shape.__geo_interface__)), row.record["ALAND"])
-                      for row in rows.iterShapeRecords() if row.record["STUSPS"] in {"ID", "OR"}]
+                      for row in rows.iterShapeRecords() if row.record["STUSPS"] in {"ID", "OR", "WA"}]
+    states.sort(key=lambda row: row[0])
     region = union_all([geometry for _, geometry, _ in states])
     prepare(region)
     return (states if include_land_area else [(name, geom) for name, geom, _ in states]), region
@@ -38,7 +43,7 @@ def state_bounds(include_land_area=False):
 
 def collect():
     states, region = state_bounds()
-    fires, perimeters = assemble_fires(region, stem="pnw-")
+    fires, perimeters = assemble_fires(region, stem="pnw-id-or-wa-")
     print("Fire records:", len(fires), "dated perimeter versions:", len(perimeters), flush=True)
     reports, report_days = [], []
     points = {day: [] for day in DAYS}
@@ -46,8 +51,8 @@ def collect():
     hms_days, smoke_days = [], []
     with concurrent.futures.ThreadPoolExecutor(max_workers=9) as pool:
         work = {pool.submit(report, item): "report" for item in report_index().items()}
-        work.update({pool.submit(noaa, day, region, True): "hms" for day in DAYS + ["2026-09-01"]})
-        stations = pool.submit(station_weather, STATIONS, "pnw-metar-2026.csv")
+        work.update({pool.submit(noaa, day, region, True): "hms" for day in DAYS + [AFTER_END]})
+        stations = pool.submit(station_weather, STATIONS, "pnw-metars-id-or-wa")
         places = pool.submit(census_places, region)
         for future in concurrent.futures.as_completed(work):
             try:
@@ -72,10 +77,11 @@ def collect():
         towns = places.result()
     incidents = sorted(fires.values(), key=lambda f: (f["discovery"], f["name"]))
     point_count = sum(map(len, points.values()))
-    for month in ("07", "08"):
+    for month in sorted({day[5:7] for day in DAYS}):
         month_days = [day for day in DAYS if day[5:7] == month]
         write("pnw-hms-" + month + ".json",
-              dict(hotspots={day: points[day] for day in month_days}, smoke={day: smokes[day] for day in month_days}))
+              dict(hotspots={day: sorted(points[day], key=lambda row: row[2]) for day in month_days},
+                   smoke={day: smokes[day] for day in month_days}))
     write("pnw.json", dict(
         region=features([feature(geometry.simplify(.005, preserve_topology=True), dict(name=name))
                          for name, geometry in states]),

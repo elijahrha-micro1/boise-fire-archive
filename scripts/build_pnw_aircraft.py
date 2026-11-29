@@ -10,7 +10,7 @@ from build_pnw_archive import state_bounds
 
 def run(region, interval):
     first, last = interval
-    result = collect(region, first, last, f"pnw-aircraft-v1-{first}.json")
+    result = collect(region, first, last, f"pnw-aircraft-id-or-wa-{first}-{last}.json")
     write(f"pnw-air-{first}.json", result)
     numbers = result["coverage"]
     print(first, numbers["observations"], "positions,", numbers["aircraft"], "airframes.", flush=True)

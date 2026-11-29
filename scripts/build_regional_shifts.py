@@ -1,5 +1,6 @@
 """Digitize public division labels and staging sites from dated regional operations maps."""
 
+from concurrent.futures import ProcessPoolExecutor
 import io
 import json
 from pathlib import Path
@@ -18,6 +19,7 @@ from build_ops_map import read_index
 
 PUBLIC = "https://ftp.wildfire.gov/public/incident_specific_maps/"
 OREGON = PUBLIC + "pacific_nw/2026_Incidents_Oregon/"
+WASHINGTON = PUBLIC + "pacific_nw/2026_Incidents_Washington/"
 IDAHO = PUBLIC + "great_basin/2026/"
 MAPS = [
     ("2026-ORVAD-260201", OREGON + "2026_BigGrass/", "ops_overview",
@@ -25,6 +27,21 @@ MAPS = [
     ("2026-ORBUD-002696", OREGON + "2026_ColemanCreek/Products/Daily%20Products/", "ops_arch",
      ["0729", "0731", "0802", "0804", "0806", "0809", "0812", "0816", "0820", "0824"]),
     ("2026-IDSCF-260103", IDAHO + "2026_Doublesprings/Products/", "doublespringsfiree081326.pdf", ["0813"]),
+    ("2026-IDBOF-000958", IDAHO + "2026_Crooked/products/", "ops_arch",
+     ["0901", "0903", "0905", "0907", "0909", "0911", "0913"]),
+    ("2026-WAOWF-260406", WASHINGTON + "2026_LittleGiant/Maps/", ("ops_overview", "ops_arch"),
+     ["0724", "0728", "0801", "0806", "0814", "0819", "0825", "0904", "0909", "0917", "0924", "0930"]),
+    ("2026-WAGPF-000827", WASHINGTON + "2026_Backbone/Products/", "ops_arch_e_land",
+     ["0813", "0820", "0826", "0901", "0903"]),
+    ("2026-WAGPF-000684", WASHINGTON + "2026_HighLava/Products/", "ops_arch",
+     ["0805", "0812", "0820", "0824", "0828", "0903", "0907"]),
+    ("2026-WAMRP-000847", WASHINGTON + "2026_GrandPark2/Products/", ("opsoverview_arch_e", "ops_arch_e"),
+     ["0813", "0820", "0827", "0902", "0906"]),
+    ("2026-WAGPF-000669", WASHINGTON + "2026_Skyo/Products/", "ops_arch_d_land",
+     ["0727", "0801", "0805"]),
+    ("2026-WAOWF-260574", WASHINGTON + "2026_Swauk/Products/", "ops_arch_d_port", ["0804", "0806"]),
+    ("2026-WAOWF-260711", WASHINGTON + "2026_Goat/Products/", ("ops_overview", "ops_arch"),
+     ["0825", "0828", "0831", "0904"]),
 ]
 DIVISION = re.compile(r"DIV(?:ISION)?[ .]+([A-Z]{1,3}(?:[/–-][A-Z]{1,3})?)$")
 BRANCH = re.compile(r"BRANCH[ .]+([IVXLC]{1,6}|[0-9]{1,2})$")
@@ -91,9 +108,13 @@ def collect(task, recognizer):
     try:
         links = [name for name in read_index(folder, key + ".html")
                  if name.lower().startswith(prefix) and name.lower().endswith(".pdf")]
+        if identifier.startswith("2026-WA"):
+            unit = identifier.replace("-", "")[4:].lower()
+            links = [name for name in links if unit in name.lower()]
         if not links:
             return None
-        source = urljoin(folder, max(links))
+        # Prefer the day overview over a newer repair or evening product.
+        source = urljoin(folder, min(links) if identifier.startswith("2026-WA") else max(links))
         areas = extract_pdf(source, key, recognizer)
     except (OSError, KeyError, ValueError, TypeError, subprocess.CalledProcessError) as error:
         print(folder, str(error), flush=True)
@@ -110,6 +131,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         exe = Path(temp, "read-map-labels")
         subprocess.run(["swiftc", "-O", str(Path(__file__).with_name("read_map_labels.swift")), "-o", str(exe)], check=True)
-        # MuPDF renders one document at a time. Its PDF image decoder is not thread-safe.
-        shifts = [collect(task, exe) for task in jobs]
+        # Give each MuPDF renderer a separate process because its decoder is not thread-safe.
+        with ProcessPoolExecutor(max_workers=3) as workers:
+            pending = [workers.submit(collect, task, exe) for task in jobs]
+            shifts = [job.result() for job in pending]
     write("regional-shifts.json", [row for row in shifts if row and row["workAreas"]])

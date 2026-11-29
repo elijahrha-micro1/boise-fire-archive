@@ -28,8 +28,9 @@ ARCHIVE.mkdir(parents=True, exist_ok=True)
 OUT.mkdir(parents=True, exist_ok=True)
 BOISE = [-116.2023, 43.615]
 MT = ZoneInfo("America/Boise")
-START, END = dt.date(2026, 7, 1), dt.date(2026, 8, 31)
+START, END = dt.date(2026, 7, 1), dt.date(2026, 9, 30)
 DAYS = [(START + dt.timedelta(days=i)).isoformat() for i in range((END-START).days+1)]
+AFTER_END = (END + dt.timedelta(days=1)).isoformat()
 GEOD = Geod(ellps="WGS84")
 MILES = 50
 RADII = [GEOD.fwd(*BOISE, bearing, MILES * 1609.344)[:2] for bearing in range(360)]
@@ -87,8 +88,9 @@ def features(items):
 
 
 def fetch_wfigs(url, prefix, stem, bounds=BOUNDS):
+    end_utc = dt.datetime.combine(dt.date.fromisoformat(AFTER_END), dt.time(), tzinfo=MT).astimezone(dt.UTC)
     sql = (f"{prefix}IncidentTypeCategory='WF' AND "
-           f"{prefix}FireDiscoveryDateTime < TIMESTAMP '2026-09-01 06:00:00' AND "
+           f"{prefix}FireDiscoveryDateTime < TIMESTAMP '{end_utc:%Y-%m-%d %H:%M:%S}' AND "
            f"({prefix}FireDiscoveryDateTime >= TIMESTAMP '2026-01-01 00:00:00' OR "
            f"{prefix}FireOutDateTime >= TIMESTAMP '2026-07-01 06:00:00')")
     params = dict(f="geojson",where=sql,outFields="*",geometry=",".join(map(str,bounds)),
@@ -98,7 +100,7 @@ def fetch_wfigs(url, prefix, stem, bounds=BOUNDS):
     rows = []
     while True:
         params["resultOffset"] = len(rows)
-        result = json.loads(get(url+"/query?"+urlencode(params), f"{stem}-{len(rows)}.json"))
+        result = json.loads(get(url+"/query?"+urlencode(params), f"{stem}-{END}-{len(rows)}.json"))
         if "features" not in result:
             raise ValueError(str(result))
         batch = result["features"]
@@ -228,12 +230,12 @@ def noaa(day, region=REGION, aggregate=False):
 
 
 def report_index():
-    raw=get(IMSR,"imsr.html").decode()
+    raw=get(IMSR,f"imsr-through-{END}.html").decode()
     pairs={}
-    for path in re.findall(r'href="([^"]*/2026/(?:July|August)/[^"]*\.pdf)"',raw):
-        match=re.search(r"(0[78])(\d\d)2026",path)
-        if match:
-            pairs[f"2026-{match[1]}-{match[2]}"]=urljoin(IMSR,path)
+    for path in re.findall(r'href="([^"]*/2026/[^"]*\.pdf)"',raw):
+        match=re.search(r"(\d\d)(\d\d)2026",path)
+        if match and (day := f"2026-{match[1]}-{match[2]}") in DAYS:
+            pairs[day]=urljoin(IMSR,path)
     return pairs
 
 
@@ -245,7 +247,7 @@ def report(day_url):
         text=page.extract_text(extraction_mode="layout")
         for line in text.splitlines():
             fields=re.split(r"\s{2,}",line.strip())
-            if len(fields)<13 or not re.fullmatch(r"(ID|OR)-[A-Z0-9]{2,6}",fields[1]):
+            if len(fields)<13 or not re.fullmatch(r"(ID|OR|WA)-[A-Z0-9]{2,6}",fields[1]):
                 continue
             # IMSR table uses aligned columns. Skip rows with missing fields that change column alignment.
             try:
@@ -266,7 +268,7 @@ def historical_weather(index):
     name,lat,lon=points[index]
     params=dict(latitude=lat,longitude=lon,start_date=DAYS[0],end_date=DAYS[-1],hourly=fields,timezone="America/Boise",
                 temperature_unit="fahrenheit",wind_speed_unit="mph",models="ecmwf_ifs")
-    body=json.loads(get(WEATHER+"?"+urlencode(params),f"weather-ifs-{index}.json"))
+    body=json.loads(get(WEATHER+"?"+urlencode(params),f"weather-ifs-{index}-{END}.json"))
     return dict(name=name,location=[lon,lat],grid=[body["longitude"],body["latitude"]],hourly=body["hourly"])
 
 
@@ -290,7 +292,7 @@ def collect():
     smoke={day:features([]) for day in DAYS}
     point_days=[]
     weather=[]
-    noaa_days=DAYS+["2026-09-01"]  # UTC archive spills into last Boise evening.
+    noaa_days=DAYS+[AFTER_END]  # UTC archive spills into last Boise evening.
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
         jobs={pool.submit(noaa,day):"noaa" for day in noaa_days}
         jobs.update({pool.submit(report,item):"report" for item in reports.items()})

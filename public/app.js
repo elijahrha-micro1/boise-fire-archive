@@ -200,7 +200,8 @@ function initMap() {
 const overviewTowns = new Set(['Boise', 'Portland', 'Salem', 'Eugene', 'Bend', 'Medford', 'Klamath Falls',
   'Pendleton', 'Burns', 'Baker City',
   'La Grande', 'The Dalles', 'Lewiston', 'Moscow', 'Coeur d’Alene', "Coeur d'Alene", 'Sandpoint',
-  'Twin Falls', 'Pocatello', 'Idaho Falls', 'McCall']);
+  'Twin Falls', 'Pocatello', 'Idaho Falls', 'McCall', 'Seattle', 'Tacoma', 'Olympia', 'Spokane',
+  'Wenatchee', 'Yakima', 'Bellingham', 'Port Angeles', 'Richland', 'Walla Walla', 'Omak', 'Aberdeen']);
 const regionalTowns = new Set([...overviewTowns, 'Nampa', 'Caldwell', 'Meridian', 'Idaho City', 'Mountain Home',
   'Horseshoe Bend', 'Emmett', 'Parma', 'Nyssa', 'Placerville', 'Garden Valley', 'Marsing']);
 function drawPlaces() {
@@ -368,6 +369,20 @@ function renderStatic() {
       alt: fire.name + ' ' + displayedOps.kind + ' operations map on ' + displayDay(day)
     }).addTo(layers.operations);
   }
+}
+function staticMapKey() {
+  const day = current();
+  const stamp = replayTimestamp();
+  let visible = 0;
+  let out = 0;
+  if (shown.incidents) for (const fire of archive.incidents) {
+    if (fire.discovery > day || (fire.discovery === day && Date.parse(fire.discoveredAt) > stamp)) continue;
+    visible++;
+    if (Date.parse(fire.outAt) <= stamp) out++;
+  }
+  const latest = shown.perimeters ? [...mappedPerimeters.values()].map(row => row.time).join(',') : '';
+  const later = shown.later ? [...laterPerimeters.values()].map(row => row.time).join(',') : '';
+  return [day, state.selected, displayedOps?.image, visible, out, latest, later, ...Object.values(shown)].join(':');
 }
 function heatRecords() {
   const now = replayTimestamp();
@@ -666,7 +681,7 @@ function renderDay() {
     (archiveRequests.get('hms-' + day.slice(5, 7)) === 'error' ? 'Regional satellite layer unavailable' : 'Loading regional satellite layer…') :
     number(heat) + (state.scope === 'pnw' ? ' hourly heat cells' : ' heat detections') + ' · ' + smokeLabel;
   E('dailyCounts').textContent = number(launches) + ' fire discoveries · ' + heatLabel;
-  E('statusBanner').textContent = (state.scope === 'boise' ? '50 mi from Boise' : 'Idaho and Oregon') +
+  E('statusBanner').textContent = (state.scope === 'boise' ? '50 mi from Boise' : 'Idaho, Oregon, and Washington') +
     ' · ' + number(archive.coverage.incidents) + ' fire records';
   E('mapLabel').textContent = displayedOps ? 'USGS TOPO + ' + displayDay(day).toUpperCase() + ' OPS' :
     groundShift()?.workAreas?.length && shown.crews ? 'USGS TOPO · ' + displayDay(day).toUpperCase() + ' DAY SHIFT' : 'USGS TOPO';
@@ -979,15 +994,15 @@ async function changeScope(scope) {
   E('mapScope').disabled = true;
   try {
     if (scope === 'pnw' && !pnwArchive) {
-      E('statusBanner').textContent = 'Loading Idaho and Oregon…';
-      const [data, shifts, infrared] = await Promise.all([
+      E('statusBanner').textContent = 'Loading Pacific Northwest…';
+      const optional = url => load(url).catch(error => { console.warn(error.message); return []; });
+      const [data, ...infrared] = await Promise.all([
         load('/data/pnw.json'),
-        load('/data/regional-shifts.json').catch(error => { console.warn(error.message); return []; }),
-        load('/data/regional-infrared.json').catch(error => { console.warn(error.message); return []; })
+        optional('/data/regional-infrared.json'),
+        ...['07', '08', '09'].map(month => optional('/data/washington-infrared-' + month + '.json'))
       ]);
-      regionalShifts = shifts;
       pnwArchive = { ...boiseArchive, ...data, ...regionalHms,
-        infrared: [...boiseArchive.infrared, ...infrared].sort((a, b) => a.validFrom.localeCompare(b.validFrom)),
+        infrared: [...boiseArchive.infrared, ...infrared.flat()].sort((a, b) => a.validFrom.localeCompare(b.validFrom)),
         coverage: { ...boiseArchive.coverage, ...data.coverage } };
     }
     if (state.mode !== 'archive') {
@@ -1028,13 +1043,13 @@ function refresh() {
     renderOpsChooser();
     renderDay();
     renderIncident();
-    const key = [state.day, Math.floor(state.second), state.selected, displayedOps?.image, ...Object.values(shown)].join(':');
+    const key = staticMapKey();
     if (lastStaticKey !== key) {
       renderStatic();
-      renderHeat();
-      weather();
       lastStaticKey = key;
     }
+    renderHeat();
+    weather();
   }
   renderFlights();
 }
@@ -1251,16 +1266,22 @@ function wireControls() {
   });
 }
 async function main() {
-  [boiseArchive, ops] = await Promise.all([
+  [boiseArchive, ops, regionalShifts] = await Promise.all([
     load('/data/archive.json?fire=2'),
     load('/data/ops-map.json?format=3').catch(error => {
+      console.warn(error.message);
+      return [];
+    }),
+    load('/data/regional-shifts.json').catch(error => {
       console.warn(error.message);
       return [];
     })
   ]);
   if (!Array.isArray(ops)) ops = [];
+  if (!Array.isArray(regionalShifts)) regionalShifts = [];
   if (!window.L) throw new Error('Leaflet could not load.');
   days = Object.keys(boiseArchive.hotspots).sort();
+  E('dayInput').max = days.length - 1;
   setArchive(boiseArchive);
   initMap();
   if (window.innerWidth < 641) E('mapKey').open = false;
