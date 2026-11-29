@@ -264,11 +264,15 @@ def report(day_url):
 def historical_weather(index):
     points=[("Boise",43.615,-116.2023),("Foothills",43.77,-116.08),("West Valley",43.64,-116.71),
             ("Mountain Home",43.13,-115.69),("Idaho City",43.83,-115.83),("Owyhee",43.18,-116.58)]
-    fields="temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
     name,lat,lon=points[index]
+    return modeled_weather(name, lat, lon, f"weather-ifs-{index}")
+
+
+def modeled_weather(name, lat, lon, cache):
+    fields="temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
     params=dict(latitude=lat,longitude=lon,start_date=DAYS[0],end_date=DAYS[-1],hourly=fields,timezone="America/Boise",
                 temperature_unit="fahrenheit",wind_speed_unit="mph",models="ecmwf_ifs")
-    body=json.loads(get(WEATHER+"?"+urlencode(params),f"weather-ifs-{index}-{END}.json"))
+    body=json.loads(get(WEATHER+"?"+urlencode(params),f"{cache}-{END}.json"))
     return dict(name=name,location=[lon,lat],grid=[body["longitude"],body["latitude"]],hourly=body["hourly"])
 
 

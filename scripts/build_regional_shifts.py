@@ -15,7 +15,7 @@ from pyproj import CRS, Transformer
 import pymupdf
 
 from build_archive import ARCHIVE, OUT, get, write
-from build_ops_map import read_index
+from build_ops_map import read_index, render
 
 PUBLIC = "https://ftp.wildfire.gov/public/incident_specific_maps/"
 OREGON = PUBLIC + "pacific_nw/2026_Incidents_Oregon/"
@@ -42,10 +42,23 @@ MAPS = [
     ("2026-WAOWF-260574", WASHINGTON + "2026_Swauk/Products/", "ops_arch_d_port", ["0804", "0806"]),
     ("2026-WAOWF-260711", WASHINGTON + "2026_Goat/Products/", ("ops_overview", "ops_arch"),
      ["0825", "0828", "0831", "0904"]),
+    ("2026-WACOA-260140", WASHINGTON + "2026_KaiserCanyon/Products/", ("ops_overview", "ops_arch_e"),
+     ["0720", "0724", "0727", "0731", "0804", "0810", "0814", "0819", "0824", "0828"]),
+    ("2026-WANES-001791", WASHINGTON + "2026_Sinlahekin/Products/", ("ops_overview", "ops_arch_e", "ops_36x48"),
+     ["0727", "0731", "0804", "0808", "0812", "0816", "0820", "0825", "0831", "0906", "0912", "0917", "0922", "0927"]),
+    ("2026-WAOWF-260448", WASHINGTON + "2026_Ptarmigan/Products/", ("ops_overview", "ops_arch_e"),
+     ["0728", "0802", "0807", "0810", "0814", "0818", "0822", "0904"]),
+    ("2026-WASPD-260521", WASHINGTON + "2026_PearlHill/Products/", "ops_arch_e_land", ["0726", "0727", "0728", "0729"]),
+    ("2026-WAOWF-260420", WASHINGTON + "2026_ThreeQueens/Products/", ("ops_overview", "ops_arch_e"),
+     ["0826", "0831", "0905", "0912", "0918", "0924"]),
 ]
 DIVISION = re.compile(r"DIV(?:ISION)?[ .]+([A-Z]{1,3}(?:[/–-][A-Z]{1,3})?)$")
 BRANCH = re.compile(r"BRANCH[ .]+([IVXLC]{1,6}|[0-9]{1,2})$")
 SITE = re.compile(r"(DP|H)[ -]+([1-9][0-9]{0,3})$")
+REFERENCE_SHEETS = {
+    ("2026-WACOA-260140", "0804"): ("kaiser-canyon", (-122, 46, -116, 50)),
+    ("2026-ORBUD-002696", "0806"): ("coleman-creek", (-121, 41, -115, 46)),
+}
 
 
 def extract_pdf(url, key, recognizer):
@@ -110,7 +123,7 @@ def collect(task, recognizer):
                  if name.lower().startswith(prefix) and name.lower().endswith(".pdf")]
         if identifier.startswith("2026-WA"):
             unit = identifier.replace("-", "")[4:].lower()
-            links = [name for name in links if unit in name.lower()]
+            links = [name for name in links if unit in name.lower() and "night" not in name.lower()]
         if not links:
             return None
         # Prefer the day overview over a newer repair or evening product.
@@ -120,8 +133,15 @@ def collect(task, recognizer):
         print(folder, str(error), flush=True)
         return None
     print(day, identifier, len(areas), flush=True)
-    return dict(day=f"2026-{day[:2]}-{day[2:]}", incident=incident, source=source,
-                kind="ground", workAreas=areas)
+    date = f"2026-{day[:2]}-{day[2:]}"
+    shift = dict(day=date, incident=incident, source=source, kind="ground", workAreas=areas)
+    if reference := REFERENCE_SHEETS.get((identifier, day)):
+        slug, bounds = reference
+        try:
+            shift.update(render(incident, slug, date, "ground", source, limits=bounds, pixel_width=1200))
+        except (OSError, KeyError, ValueError, TypeError) as error:
+            print("Reference sheet:", source, error, flush=True)
+    return shift
 
 
 if __name__ == "__main__":
@@ -135,4 +155,4 @@ if __name__ == "__main__":
         with ProcessPoolExecutor(max_workers=3) as workers:
             pending = [workers.submit(collect, task, exe) for task in jobs]
             shifts = [job.result() for job in pending]
-    write("regional-shifts.json", [row for row in shifts if row and row["workAreas"]])
+    write("regional-shifts.json", [row for row in shifts if row])

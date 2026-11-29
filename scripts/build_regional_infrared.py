@@ -20,6 +20,11 @@ WASHINGTON = [
     ("grand-park-2", "2026-WAMRP-000847", "Washington", "GrandPark2", ("grandpark2",), (-123, 45, -120, 49.2)),
     ("backbone", "2026-WAGPF-000827", "Washington", "Backbone", ("backbone",), (-125, 45.5, -116, 49.2)),
 ]
+WASHINGTON_SUPPLEMENT = [
+    ("kaiser-canyon", "2026-WACOA-260140", "Washington", "KaiserCanyon", ("kaisercanyon",), (-121, 46.5, -116, 49.2)),
+    ("sinlahekin", "2026-WANES-001791", "Washington", "Sinlahekin", ("sinlahekin",), (-122, 47, -117, 49.2)),
+    ("ptarmigan", "2026-WAOWF-260448", "Washington", "Ptarmigan", ("ptarmigan",), (-122, 47, -118, 49.2)),
+]
 
 
 def norm(name):
@@ -83,9 +88,12 @@ def build(archive, specs):
 
 if __name__ == "__main__":
     regional = json.loads((OUT / "pnw.json").read_text())
+    supplemental = build(regional, WASHINGTON_SUPPLEMENT)
+    for month in ("07", "08", "09"):
+        write(f"washington-supplement-{month}.json", [row for row in supplemental if row["fileDay"][5:7] == month])
     oregon = build(regional, [OREGON])
     write("regional-infrared.json", oregon)
     washington = build(regional, WASHINGTON)
     for month in ("07", "08", "09"):
         write(f"washington-infrared-{month}.json", [row for row in washington if row["fileDay"][5:7] == month])
-    print(len(oregon), "Oregon surveys,", len(washington), "Washington surveys.")
+    print(len(oregon), "Oregon surveys,", len(washington) + len(supplemental), "Washington surveys.")

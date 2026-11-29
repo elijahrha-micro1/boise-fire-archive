@@ -60,7 +60,7 @@ TO_WORLD = Transformer.from_crs(4326, 3857, always_xy=True)
 TO_GEO = Transformer.from_crs(3857, 4326, always_xy=True)
 
 
-def render(incident, slug, day, kind, source):
+def render(incident, slug, day, kind, source, limits=(-118, 42, -114, 45), pixel_width=1640):
     file = source.rsplit("/", 1)[-1]
     pdf = get(source, "ops-" + file, timeout=100)
     reader = PdfReader(io.BytesIO(pdf))
@@ -75,8 +75,9 @@ def render(incident, slug, day, kind, source):
     measure = view["/Measure"].get_object()
     gps = np.array(measure["/GPTS"], dtype=float).reshape(-1, 2)
     uv = np.array(measure["/LPTS"], dtype=float).reshape(-1, 2)
-    if len(gps) < 4 or np.any(gps[:, 0] < 42) or np.any(gps[:, 0] > 45) or np.any(gps[:, 1] > -114) or np.any(gps[:, 1] < -118):
-        raise ValueError("Missing Boise-area georeference")
+    west, south, east, north = limits
+    if len(gps) < 4 or np.any(gps[:, 0] < south) or np.any(gps[:, 0] > north) or np.any(gps[:, 1] > east) or np.any(gps[:, 1] < west):
+        raise ValueError("Missing incident-area georeference")
     world = np.column_stack(TO_WORLD.transform(gps[:, 1], gps[:, 0]))
     min_x, min_y = world.min(axis=0)
     max_x, max_y = world.max(axis=0)
@@ -85,7 +86,7 @@ def render(incident, slug, day, kind, source):
         if page.rotation:
             raise ValueError("Rotated map sheet")
         frame = pymupdf.Rect(x0, page.rect.height-y1, x1, page.rect.height-y0)
-        scale = 1640 / frame.width
+        scale = pixel_width / frame.width
         pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=frame, alpha=False)
         image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("RGBA")
     pixels = np.column_stack((uv[:, 0] * pix.width, (1-uv[:, 1]) * pix.height))
