@@ -370,6 +370,20 @@ function renderStatic() {
     }).addTo(layers.operations);
   }
 }
+function staticMapKey() {
+  const day = current();
+  const stamp = replayTimestamp();
+  let visible = 0;
+  let out = 0;
+  if (shown.incidents) for (const fire of archive.incidents) {
+    if (fire.discovery > day || (fire.discovery === day && Date.parse(fire.discoveredAt) > stamp)) continue;
+    visible++;
+    if (Date.parse(fire.outAt) <= stamp) out++;
+  }
+  const latest = shown.perimeters ? [...mappedPerimeters.values()].map(row => row.time).join(',') : '';
+  const later = shown.later ? [...laterPerimeters.values()].map(row => row.time).join(',') : '';
+  return [day, state.selected, displayedOps?.image, visible, out, latest, later, ...Object.values(shown)].join(':');
+}
 function heatRecords() {
   const now = replayTimestamp();
   return [days[state.day - 1], current()].flatMap(day => (archive.hotspots[day] || []).filter(row => {
@@ -1029,13 +1043,13 @@ function refresh() {
     renderOpsChooser();
     renderDay();
     renderIncident();
-    const key = [state.day, Math.floor(state.second), state.selected, displayedOps?.image, ...Object.values(shown)].join(':');
+    const key = staticMapKey();
     if (lastStaticKey !== key) {
       renderStatic();
-      renderHeat();
-      weather();
       lastStaticKey = key;
     }
+    renderHeat();
+    weather();
   }
   renderFlights();
 }
