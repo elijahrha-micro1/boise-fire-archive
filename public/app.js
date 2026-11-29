@@ -4,6 +4,7 @@ import { downwindFootprint, spreadTerrain } from './spread.js';
 
 const E = id => document.getElementById(id);
 const archiveVersion = '2026-september-replay-evidence';
+const waDnr = 'https://gis.dnr.wa.gov/site3/rest/services/Public_Wildfire/WADNR_PUBLIC_WD_WildFire_Data/MapServer/1';
 const nasaFeds = 'https://gis.earthdata.nasa.gov/portal/home/item.html?id=e2e14a2a640b404c903976b2fb4467f8';
 const fmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
 const percent = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 3 });
@@ -98,6 +99,7 @@ let map, region, placeLayer, archive, boiseArchive, pnwArchive, ops, days, fires
 let regionalShifts = [];
 let satellitePerimeters = [], terrain, exposureKey;
 const smokeTimes = new WeakMap();
+const smokeModels = new Map();
 let windLayer, fireSurface, windProbeArmed = false, archiveView;
 let seasonStarted = false;
 let directoryLimit = 80;
@@ -194,6 +196,7 @@ function initMap() {
     failedTiles = 0;
     E('mapProblem').hidden = true;
   });
+  map.createPane('modeledSmoke'); map.getPane('modeledSmoke').style.zIndex = 305;
   map.createPane('smoke'); map.getPane('smoke').style.zIndex = 310;
   smokeRenderer = L.svg({ pane: 'smoke' });
   map.createPane('operations'); map.getPane('operations').style.zIndex = 340;
@@ -207,7 +210,7 @@ function initMap() {
   map.createPane('places'); map.getPane('places').style.zIndex = 605;
   map.createPane('aviation'); map.getPane('aviation').style.zIndex = 625;
   L.control.scale({ metric: false, maxWidth: 120 }).addTo(map);
-  for (const name of ['incidents', 'hotspots', 'perimeters', 'satellitePerimeters', 'irHeat', 'later', 'smoke', 'wind', 'crews', 'operations', 'aircraft', 'trails']) {
+  for (const name of ['incidents', 'hotspots', 'perimeters', 'satellitePerimeters', 'irHeat', 'later', 'smoke', 'modeledSmoke', 'wind', 'crews', 'operations', 'aircraft', 'trails']) {
     layers[name] = L.layerGroup().addTo(map);
   }
   region = L.geoJSON(archive.region, { interactive: false, style: { color: '#365d45', dashArray: '6 6', weight: 2, fill: false, opacity: .82 } }).addTo(map);
@@ -432,6 +435,34 @@ function observedSmoke() {
   }));
 }
 
+function renderModeledSmoke() {
+  const status = E('modeledSmokeStatus');
+  status.hidden = !shown.modeledSmoke;
+  if (!shown.modeledSmoke) {
+    renderStaticLayer('modeledSmoke', [], () => {});
+    return;
+  }
+  const sixHours = 21600;
+  const time = Math.floor(replayTimestamp() / 1000 / sixHours) * sixHours;
+  const stamp = new Date(time * 1000);
+  const month = stamp.toISOString().slice(5, 7);
+  const key = 'modeled-smoke-' + month;
+  requestArchive(key, '/data/pnw-modeled-smoke-' + month + '.json', data => {
+    smokeModels.set(month, { bounds: data.bounds, snapshots: new Map(data.snapshots) });
+  }, () => { if (state.mode === 'archive') renderModeledSmoke(); });
+  const model = smokeModels.get(month);
+  const png = model?.snapshots.get(time);
+  const label = 'HRRR smoke · ' + displayDay(stamp.toISOString().slice(0, 10)) + ' · ' + boiseTime.format(stamp);
+  status.textContent = png ? label : png === '' ? label + ' · below display threshold' :
+    model || archiveRequests.get(key) === 'error' ? 'HRRR smoke unavailable at this time' : 'Loading HRRR smoke…';
+  renderStaticLayer('modeledSmoke', png ? [time, png] : [], () => {
+    if (!png) return;
+    const [west, south, east, north] = model.bounds;
+    L.imageOverlay('data:image/png;base64,' + png, [[south, west], [north, east]],
+      { pane: 'modeledSmoke', className: 'modeled-smoke', alt: label }).addTo(layers.modeledSmoke);
+  });
+}
+
 function satelliteAt(time) {
   const end = prefix(satellitePerimeters, time, row => row[0]);
   const start = prefix(satellitePerimeters, time - 86400, row => row[0]);
@@ -442,6 +473,7 @@ function satelliteAt(time) {
 
 function renderStatic() {
   const day = current();
+  renderModeledSmoke();
   renderIncidentMarkers(day, replayTimestamp());
   renderStaticLayer('perimeters', shown.perimeters ?
     [state.selected, shown.scar && growthData.has(state.scope), ...Array.from(mappedPerimeters.values(), row => row.shape)] :
@@ -730,6 +762,12 @@ function renderIncident() {
     Date.parse(fire.containedAt) <= timestamp || currentReport?.contained === 100 ? 'Reported contained' :
     currentReport ? 'Daily incident report available' : 'Discovered ' + displayDay(fire.discovery);
   E('incidentStatus').textContent = status;
+  const stateSource = E('stateFireSource');
+  stateSource.hidden = !fire.stateRecord;
+  if (fire.stateRecord) stateSource.href = waDnr + '/query?' + new URLSearchParams({
+    where: 'FIREEVENT_ID=' + fire.stateRecord, outFields: 'FIREEVENT_ID,INCIDENT_NM,RES_ORDER_NO,DSCVR_DT,DSCVR_TM,ACRES_BURNED',
+    returnGeometry: 'false', f: 'pjson'
+  });
   const extent = mappedPerimeters.get(fire.id);
   E('fireExtentStatus').textContent = extent ? extent.label + ' · ' + evidenceDate(extent) +
     ' · ' + number(extent.acres) + ' mapped acres' : 'No dated perimeter available for this replay time.';
@@ -1218,10 +1256,19 @@ async function changeScope(view) {
   try {
     if (scope === 'pnw' && !pnwArchive) {
       E('statusBanner').textContent = 'Loading Pacific Northwest…';
-      const data = await load('/data/pnw.json');
-      pnwArchive = { ...boiseArchive, ...data, ...regionalHms,
+      const [data, stateRecords] = await Promise.all([
+        load('/data/pnw.json'),
+        load('/data/wa-dnr-incidents.json').catch(error => {
+          console.warn(error.message);
+          return { linked: {}, additional: [] };
+        })
+      ]);
+      const incidents = data.incidents.map(fire => stateRecords.linked[fire.id] ?
+        { ...fire, stateRecord: stateRecords.linked[fire.id] } : fire);
+      incidents.push(...stateRecords.additional);
+      pnwArchive = { ...boiseArchive, ...data, ...regionalHms, incidents,
         infrared: [...boiseArchive.infrared], weather: [...boiseArchive.weather],
-        coverage: { ...boiseArchive.coverage, ...data.coverage } };
+        coverage: { ...boiseArchive.coverage, ...data.coverage, incidents: incidents.length } };
     }
     if (state.mode !== 'archive') {
       return;
