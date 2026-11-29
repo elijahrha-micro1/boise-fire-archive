@@ -3,7 +3,7 @@ import { containsPoint, footprintOverlay, mapShape } from './fire-growth.js';
 import { downwindFootprint, spreadTerrain } from './spread.js';
 
 const E = id => document.getElementById(id);
-const archiveVersion = '2026-september-replay-evidence';
+const archiveVersion = '2026-september-shifts';
 const waDnr = 'https://gis.dnr.wa.gov/site3/rest/services/Public_Wildfire/WADNR_PUBLIC_WD_WildFire_Data/MapServer/1';
 const nasaFeds = 'https://gis.earthdata.nasa.gov/portal/home/item.html?id=e2e14a2a640b404c903976b2fb4467f8';
 const fmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
@@ -17,6 +17,7 @@ const daySeconds = 24 * 60 * 60;
 const seasonSeconds = 90;
 const maxTrackGap = 90;
 const lastFixWindow = 30;
+const seasonFixWindow = 2 * 3600;
 const waterProximityMiles = 0.5;
 const retardantProximityMiles = 0.25;
 const heatRadiusMiles = 0.404;
@@ -64,12 +65,24 @@ function popup(title, ...lines) {
   for (const line of lines) el.append(typeof line === 'string' ? p('', line) : line);
   return el;
 }
-async function load(url) {
+async function load(url, retries = 0) {
   const request = new URL(url, location.href);
   if (request.pathname.startsWith('/data/')) request.searchParams.set('version', archiveVersion);
-  const response = await fetch(request);
-  if (!response.ok) throw new Error(url + ' returned ' + response.status);
-  return response.json();
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await fetch(request, retries ? { signal: AbortSignal.timeout(30000) } : undefined);
+      if (!response.ok) {
+        const error = new Error(url + ' returned ' + response.status);
+        error.status = response.status;
+        throw error;
+      }
+      return await response.json();
+    } catch (error) {
+      const permanent = error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status);
+      if (permanent || attempt >= retries) throw error;
+      await new Promise(resolve => setTimeout(resolve, 600 * 2 ** attempt));
+    }
+  }
 }
 function miles(lon, lat, target) {
   const radians = Math.PI / 180;
@@ -96,7 +109,7 @@ function renderError(message) {
 }
 
 let map, region, placeLayer, archive, boiseArchive, pnwArchive, ops, days, fires, currentReport;
-let regionalShifts = [];
+let regionalShifts = [], mappedShifts = [];
 let satellitePerimeters = [], terrain, exposureKey;
 const smokeTimes = new WeakMap();
 const smokeModels = new Map();
@@ -107,10 +120,11 @@ const windGrids = new Map();
 const growthData = new Map();
 const shapeCache = new WeakMap();
 const archiveRequests = new Map();
+const pendingArchives = new Map();
 const regionalTracks = new Map();
 const regionalHms = { hotspots: {}, smoke: {} };
 let opsChooserKey, displayedOps;
-let archiveAir, airError, liveTimer, replayFrame;
+let archiveAir, liveTimer, replayFrame, seekingAircraft;
 let mappedPerimeters = new Map();
 let laterPerimeters = new Map();
 let currentSurveys = new Map();
@@ -204,7 +218,9 @@ function initMap() {
   fireSurface = footprintOverlay(map, map.getPane('fireSurface'));
   map.createPane('fireExtent'); map.getPane('fireExtent').style.zIndex = 385;
   map.createPane('windFlow'); map.getPane('windFlow').style.zIndex = 398;
-  windLayer = windOverlay(map, map.getPane('windFlow'));
+  map.createPane('windExposure'); map.getPane('windExposure').style.zIndex = 612;
+  map.getPane('windExposure').style.pointerEvents = 'none';
+  windLayer = windOverlay(map, map.getPane('windFlow'), map.getPane('windExposure'));
   map.createPane('heat'); map.getPane('heat').style.zIndex = 410;
   map.createPane('trails'); map.getPane('trails').style.zIndex = 415;
   map.createPane('places'); map.getPane('places').style.zIndex = 605;
@@ -217,7 +233,10 @@ function initMap() {
   placeLayer = L.layerGroup().addTo(map);
   drawPlaces();
   map.on('zoomend', renderHeatMarkers);
-  map.on('moveend', drawPlaces);
+  map.on('moveend', () => {
+    drawPlaces();
+    renderFlights();
+  });
   map.on('click', inspectWind);
 }
 const overviewTowns = new Set(['Boise', 'Portland', 'Salem', 'Eugene', 'Bend', 'Medford', 'Klamath Falls',
@@ -310,11 +329,30 @@ function nextPerimeterTime(id) {
   const end = date(days.at(-1)).getTime() + 30 * 3600_000;
   return Math.min(...[...fromMap, ...fromSurvey].filter(time => time > stamp && time < end));
 }
+function hasMappedShift(row) {
+  return Boolean(row?.workAreas?.length || row?.workLines?.length);
+}
+function shiftChoices() {
+  const selectedState = stateViews[state.view]?.code;
+  return selectedState ? mappedShifts.filter(row => fires.get(row.incident).state === selectedState) : mappedShifts;
+}
 function nearestMappedShift() {
-  const choices = [...ops, ...regionalShifts].filter(row =>
-    row.incident === state.selected && row.kind === 'ground' && row.workAreas?.length)
-    .sort((a, b) => a.day.localeCompare(b.day));
-  return choices.find(row => row.day > current()) || choices.at(-1);
+  const choices = shiftChoices();
+  const selected = choices.filter(row => row.incident === state.selected);
+  const future = selected.find(row => row.day > current()) || choices.find(row => row.day > current());
+  if (future || state.scope === 'boise' || hasMappedShift(groundShift())) return future;
+  return choices.find(row => row.day === current()) || selected.at(-1) || choices.at(-1);
+}
+function jumpToShift(row) {
+  stopReplay();
+  state.selected = row.incident;
+  state.day = days.indexOf(row.day);
+  state.second = 14 * 3600;
+  state.flight = null;
+  state.opsKind = 'ground';
+  renderDirectory();
+  refresh();
+  focusFire();
 }
 function drawFireExtents(records, later) {
   for (const [id, evidence] of records) {
@@ -336,15 +374,14 @@ function drawFireExtents(records, later) {
   }
 }
 function groundShift() {
-  const matches = row => row.incident === state.selected && row.day === current() && row.kind === 'ground';
-  return ops.find(matches) || regionalShifts.find(matches);
+  return datedShifts().get(state.selected);
 }
 function datedShifts() {
   const shifts = new Map();
   for (const row of [...ops, ...regionalShifts]) {
-    if (row.day === current() && row.kind === 'ground' && fires.has(row.incident) && !shifts.has(row.incident)) {
-      shifts.set(row.incident, row);
-    }
+    if (row.day !== current() || row.kind !== 'ground' || !fires.has(row.incident)) continue;
+    const previous = shifts.get(row.incident);
+    if (!previous || !hasMappedShift(previous) && hasMappedShift(row)) shifts.set(row.incident, row);
   }
   return shifts;
 }
@@ -653,8 +690,11 @@ function updateExposure(grid) {
   const active = Date.parse(fire.outAt) > replayTimestamp() || !fire.outAt;
   const key = [enabled, state.scope, grid, fire, evidence?.shape, terrain, hour, active];
   if (sameItems(exposureKey, key)) return;
+  const previous = exposureKey;
   exposureKey = key;
-  windLayer.setExposure(null);
+  if (!enabled || !active || previous?.[2] !== grid || previous?.[3] !== fire || previous?.[4] !== evidence?.shape) {
+    windLayer.setExposure(null);
+  }
   if (!enabled) return;
   if (!evidence || !active) {
     status.textContent = 'Downwind overlay needs an active fire with a dated perimeter.';
@@ -666,7 +706,7 @@ function updateExposure(grid) {
       if (state.mode !== 'archive') return;
       exposureKey = null;
       updateExposure(windGrids.get(state.scope));
-    });
+    }, 2);
     return;
   }
   if (!grid) {
@@ -674,15 +714,18 @@ function updateExposure(grid) {
     return;
   }
   const footprint = viewShape(evidence.shape.geometry);
-  status.textContent = 'Updating downwind exposure…';
+  if (!previous || previous[3] !== fire || !status.textContent.startsWith('Red arrows')) status.textContent = 'Updating downwind exposure…';
   terrain.prepare(footprint.bounds).then(sample => {
     if (key !== exposureKey || state.mode !== 'archive') return;
     const exposed = downwindFootprint(footprint, terrain.size, sample, (lat, lon) => grid.sample(lat, lon, hour));
     windLayer.setExposure(exposed);
     status.textContent = exposed ?
-      'Red · downwind exposure near ' + fire.name : 'No downwind screening area in these conditions.';
+      'Red arrows · downwind from ' + fire.name : 'No downwind screening area in these conditions.';
   }).catch(error => {
-    if (key === exposureKey) status.textContent = 'Downwind terrain unavailable.';
+    if (key === exposureKey) {
+      windLayer.setExposure(null);
+      status.textContent = 'Downwind terrain unavailable.';
+    }
     console.warn(error.message);
   });
 }
@@ -778,15 +821,29 @@ function renderIncident() {
   }
   E('nextSurvey').hidden = Boolean(extent) || !Number.isFinite(nextPerimeterTime(fire.id));
   const shift = groundShift();
-  E('shiftCoverage').textContent = shift?.workAreas?.length ?
-    shift.workAreas.length + ' mapped locations · ' + displayDay(shift.day) + ' day shift' :
-    shift ? 'Original shift sheet available for this date.' : 'No published work-area map for this date.';
+  const locations = shift?.workAreas?.length || 0;
+  const lines = shift?.workLines?.length || 0;
+  E('shiftCoverage').textContent = hasMappedShift(shift) ?
+    displayDay(shift.day) + ' day shift · ' + locations + ' mapped ' + (locations === 1 ? 'location' : 'locations') +
+      (lines ? ' · ' + lines + ' traced ' + (lines === 1 ? 'line' : 'lines') : '') :
+    shift ? 'Published sheet available for ' + displayDay(shift.day) + '.' :
+      'No archived shift sheet for this incident on ' + displayDay(day) + '.';
+  const lastShift = shiftChoices().at(-1);
+  const incidentLast = mappedShifts.filter(row => row.incident === fire.id).at(-1);
+  const coverage = stateViews[state.view]?.name || (state.scope === 'boise' ? 'Boise area' : 'Regional');
+  const ranges = [];
+  if (incidentLast && !hasMappedShift(shift)) ranges.push(fire.name + ' through ' + displayDay(incidentLast.day));
+  if (lastShift && lastShift.day !== incidentLast?.day) ranges.push(coverage + ' through ' + displayDay(lastShift.day));
+  E('shiftRange').textContent = ranges.join(' · ');
   const shiftSource = E('shiftSource');
   shiftSource.hidden = !shift;
   if (shift) shiftSource.href = shift.source;
-  const availableShift = !shift?.workAreas?.length && nearestMappedShift();
-  E('nextShift').hidden = !availableShift;
-  if (availableShift) E('nextShift').textContent = 'Jump to ' + displayDay(availableShift.day) + ' mapped shift →';
+  const availableShift = nearestMappedShift();
+  const browseIdaho = !availableShift && state.scope === 'boise';
+  E('nextShift').hidden = !availableShift && !browseIdaho;
+  if (availableShift) E('nextShift').textContent = 'Jump to ' + displayDay(availableShift.day) + ' · ' +
+    fires.get(availableShift.incident).name + ' →';
+  else if (browseIdaho) E('nextShift').textContent = 'Browse later Idaho shifts →';
   if (currentReport) {
     E('staffSource').href = currentReport.url;
     const grid = document.createElement('div');
@@ -900,7 +957,7 @@ function renderDay() {
   E('statusBanner').textContent = (region?.name || (state.scope === 'boise' ? '50 mi from Boise' : 'Idaho, Oregon, and Washington')) +
     ' · ' + number(count) + ' fire records';
   E('mapLabel').textContent = displayedOps ? 'USGS TOPO + ' + displayDay(day).toUpperCase() + ' OPS' :
-    groundShift()?.workAreas?.length && shown.crews ? 'USGS TOPO · ' + displayDay(day).toUpperCase() + ' DAY SHIFT' : 'USGS TOPO';
+    hasMappedShift(groundShift()) && shown.crews ? 'USGS TOPO · ' + displayDay(day).toUpperCase() + ' DAY SHIFT' : 'USGS TOPO';
   E('dropNote').hidden = !shown.effects;
 }
 function tracksAt(day) {
@@ -912,7 +969,7 @@ function tracksForDay() {
   for (const offset of [-1, 0, 1]) {
     for (const track of tracksAt(days[state.day + offset]) || []) {
       let points = track.points;
-      if (offset === -1) points = points.filter(point => point[0] >= daySeconds - 1200);
+      if (offset === -1) points = points.filter(point => point[0] >= daySeconds - seasonFixWindow);
       if (offset === 1) points = points.slice(0, prefix(points, maxTrackGap, point => point[0]));
       if (!points.length) continue;
       const previous = registry.get(track.registration);
@@ -977,6 +1034,11 @@ function perimeterDistance({ geometry, bounds }, lon, lat) {
   }
   return Math.sqrt(closest);
 }
+function recentOverviewFix(points, second) {
+  const end = prefix(points, second, pointTime);
+  const fix = points[end - 1];
+  return fix && second - fix[0] <= seasonFixWindow ? { point: fix, fix, end, kind: 'overview' } : null;
+}
 function visibleAircraft() {
   if (state.mode === 'live') return (state.live?.records || []).map(track => ({
     ...track, point: [0, track.lon, track.lat, track.altitude, track.heading, track.speed], kind: 'live'
@@ -986,7 +1048,8 @@ function visibleAircraft() {
   const geometry = mappedPerimeters.get(fire.id)?.shape.geometry;
   const extent = incidentRelevant && geometry ? viewShape(geometry) : null;
   return tracksForDay().flatMap(track => {
-    const sample = sampleTrack(track.points, state.second);
+    const sample = sampleTrack(track.points, state.second) ||
+      (state.playing && state.rate === 'season' ? recentOverviewFix(track.points, state.second) : null);
     if (!sample) return [];
     const [, lon, lat] = sample.point;
     const distance = extent ? perimeterDistance(extent, lon, lat) : null;
@@ -998,9 +1061,11 @@ function visibleAircraft() {
 function flightPopup(track) {
   const [second, , , altitude, , speed] = track.point;
   const live = track.kind === 'live';
-  const time = live ? boiseTime.format(new Date(track.observedAt)) : localClock((second + daySeconds) % daySeconds, true);
+  const time = live ? boiseTime.format(new Date(track.observedAt)) :
+    (second < 0 ? displayDay(days[state.day - 1]) + ' · ' : '') + localClock((second + daySeconds) % daySeconds, true);
   const stateLabel = track.kind === 'estimated' ? 'Estimated between fixes' :
-    track.kind === 'last' ? 'Last fix before a tracking gap' : 'Observed fix';
+    track.kind === 'last' ? 'Last fix before a tracking gap' :
+    track.kind === 'overview' ? 'Earlier recorded fix · full-season view' : 'Observed fix';
   return popup(track.registration + ' · ' + track.role,
     [registeredTypes.get(track.registration) || track.model, track.operator, live ? track.callsign : track.callsigns.join(', ')].filter(Boolean).join(' · '),
     stateLabel + ' · ' + time,
@@ -1014,7 +1079,7 @@ function flightPopup(track) {
       'https://registry.faa.gov/AircraftInquiry/Search/NNumberResult?NNumberTxt=' + track.registration.slice(1))] : []));
 }
 function showSpray(track) {
-  if (!shown.effects || track.kind === 'live' || track.kind === 'last') {
+  if (!shown.effects || ['live', 'last', 'overview'].includes(track.kind)) {
     return false;
   }
   const limit = track.role === 'Scooper' ? waterProximityMiles :
@@ -1069,7 +1134,7 @@ function moveAircraft(entry, track, details) {
     entry.frame.style.transform = 'rotate(' + (Number.isFinite(heading) ? heading : 0) + 'deg)';
     entry.heading = heading;
   }
-  const opacity = track.kind === 'last' ? .5 : 1;
+  const opacity = track.kind === 'last' || track.kind === 'overview' ? .55 : 1;
   if (entry.opacity !== opacity) {
     entry.marker.setOpacity(opacity);
     entry.opacity = opacity;
@@ -1100,7 +1165,8 @@ function moveAircraft(entry, track, details) {
     entry.estimated = track.kind === 'estimated';
   }
   if (details) {
-    entry.role.textContent = track.role + (track.kind === 'last' ? ' · last fix' : track.nearby ? (track.perimeterMiles === 0 ? ' · over perimeter' : ' · near fire') : '');
+    entry.role.textContent = track.role + (track.kind === 'overview' ? ' · earlier fix' :
+      track.kind === 'last' ? ' · last fix' : track.nearby ? (track.perimeterMiles === 0 ? ' · over perimeter' : ' · near fire') : '');
     entry.altitude.textContent = number(altitude) + ' ft';
     if (entry.marker.isPopupOpen()) entry.marker.getPopup().setContent(flightPopup(track));
   }
@@ -1125,9 +1191,13 @@ function renderFlights(details = true) {
   if (!details) return;
   const live = state.mode === 'live';
   E('flightTitle').textContent = live ? 'Current observations' : 'Aircraft replay';
-  E('flightCount').textContent = visible.length ? visible.length + ' in region' : '';
+  const bounds = map.getBounds();
+  const onMap = visible.filter(({ point: [, lon, lat] }) => bounds.contains([lat, lon])).length;
+  E('flightCount').textContent = visible.length ?
+    (onMap === visible.length ? onMap + ' on map' : onMap + ' on map · ' + visible.length + ' in archive area') : '';
   E('flightNote').textContent = live ? 'Matches the archive roster. Positions age between checks.' :
-    'Aircraft follow timed estimates between fixes. Dashed lines mark the estimated leg. Faded sprites show a last fix.';
+    state.playing && state.rate === 'season' ? 'Faded aircraft show fixes from the last two replay hours.' :
+      'Dashed lines mark estimated movement. Faded aircraft show a last fix.';
   if (visible.length) {
     flightList.querySelector('p')?.remove();
     visible.sort((a, b) => Number(b.nearby) - Number(a.nearby) || a.registration.localeCompare(b.registration));
@@ -1139,24 +1209,41 @@ function renderFlights(details = true) {
     const message = !shown.aircraft ? 'The aircraft layer is hidden.' : live ?
       (!state.live ? 'Checking the receiver feed…' : !state.live.available ? 'The current receiver feed is unavailable.' :
         state.live.stale ? 'No recent cached roster matches.' : 'No archive-roster aircraft observed in the area on this check.') :
-      (state.scope === 'boise' ? airError : archiveRequests.get('air-' + flightWeek(state.day)) === 'error') ?
-        'Aircraft archive could not be loaded. Reload the page to retry.' : tracksAt(current()) ? 'No matching aircraft at this replay time.' : 'Loading archived tracks…';
+      aircraftLoadFailed() ? 'Aircraft tracks could not load.' : tracksAt(current()) ?
+        'No aircraft observed at this replay time.' : 'Loading archived tracks…';
     if (flightList.textContent !== message) flightList.replaceChildren(p('muted', message));
   }
-  const future = !live && shown.aircraft && tracksAt(current())?.some(track => track.points.at(-1)[0] > state.second);
-  E('nextAircraft').hidden = !future || visible.length > 0;
+  const browse = E('nextAircraft');
+  const retry = aircraftLoadFailed();
+  const laterToday = tracksAt(current())?.some(track => track.points.at(-1)[0] > state.second);
+  browse.hidden = live || !shown.aircraft || !retry && !seekingAircraft &&
+    (!tracksAt(current()) || onMap > 0 || !laterToday && state.day >= days.length - 1);
+  browse.disabled = Boolean(seekingAircraft);
+  browse.textContent = seekingAircraft ? 'Finding next observation…' :
+    retry ? 'Retry aircraft tracks' : 'Jump to next recorded fix →';
 }
 
 function flightWeek(dayIndex) {
   return days[Math.floor(dayIndex / 7) * 7];
 }
-function requestArchive(key, url, apply, after) {
-  if (archiveRequests.has(key)) return;
+function aircraftKey(dayIndex = state.day) {
+  return state.scope === 'boise' ? 'boise-air' : 'air-' + flightWeek(dayIndex);
+}
+function aircraftLoadFailed() {
+  return state.mode === 'archive' && archiveRequests.get(aircraftKey()) === 'error';
+}
+function requestArchive(key, url, apply, after, retries = 0) {
+  if (archiveRequests.has(key)) return pendingArchives.get(key);
   archiveRequests.set(key, 'loading');
-  load(url).then(apply).then(() => archiveRequests.set(key, 'loaded'), error => {
+  const request = load(url, retries).then(apply).then(() => archiveRequests.set(key, 'loaded'), error => {
     archiveRequests.set(key, 'error');
     console.warn(error.message);
-  }).finally(after);
+  }).finally(() => {
+    pendingArchives.delete(key);
+    after();
+  });
+  pendingArchives.set(key, request);
+  return request;
 }
 function ensureWind() {
   const scope = state.scope;
@@ -1164,7 +1251,7 @@ function ensureWind() {
     windGrids.set(scope, windField(data));
   }, () => {
     if (state.mode === 'archive' && state.scope === scope) weather();
-  });
+  }, 2);
 }
 function ensureGrowth() {
   const scope = state.scope;
@@ -1178,9 +1265,84 @@ function ensureGrowth() {
   });
 }
 function replayWeeks() {
-  return new Set([-1, 0, 1].map(offset => flightWeek(state.day + offset)).filter(Boolean));
+  // Start with today's bundle and load the next week before playback crosses into it.
+  return new Set([0, 7, -1, 1].map(offset => flightWeek(state.day + offset)).filter(Boolean));
+}
+function aircraftReady() {
+  if (state.mode !== 'archive') return;
+  indexedDay = null;
+  renderFlights();
+}
+function ensureAircraft(dayIndex) {
+  if (state.scope === 'boise') {
+    return requestArchive('boise-air', '/data/aircraft.json', data => { archiveAir = data; }, aircraftReady, 2);
+  }
+  const week = flightWeek(dayIndex);
+  if (!week) return;
+  return requestArchive('air-' + week, '/data/pnw-air-' + week + '.json', data => {
+    regionalTracks.set(week, data.days);
+  }, () => {
+    const needed = replayWeeks();
+    for (const cached of regionalTracks.keys()) {
+      if (regionalTracks.size <= 4) break;
+      if (needed.has(cached)) continue;
+      regionalTracks.delete(cached);
+      archiveRequests.delete('air-' + cached);
+    }
+    if (state.scope === 'pnw' && needed.has(week)) aircraftReady();
+  }, 2);
+}
+async function jumpToAircraft() {
+  if (seekingAircraft) return;
+  if (aircraftLoadFailed()) {
+    archiveRequests.delete(aircraftKey());
+    ensureAircraft(state.day);
+    renderFlights();
+    return;
+  }
+  stopReplay();
+  const origin = { day: state.day, second: state.second, view: state.view };
+  const stillAtOrigin = () => state.mode === 'archive' && !state.playing && state.view === origin.view &&
+    state.day === origin.day && state.second === origin.second;
+  seekingAircraft = true;
+  renderFlights();
+  let result = 'No later aircraft fixes in this archive.';
+  try {
+    for (let day = origin.day; day < days.length && stillAtOrigin(); day++) {
+      if (!tracksAt(days[day])) {
+        const key = aircraftKey(day);
+        if (archiveRequests.get(key) === 'error') archiveRequests.delete(key);
+        await ensureAircraft(day);
+      }
+      if (!stillAtOrigin()) break;
+      const tracks = tracksAt(days[day]);
+      if (!tracks) {
+        result = 'Tracks for ' + displayDay(days[day]) + ' could not load. Try again.';
+        break;
+      }
+      const time = day === origin.day ? origin.second : -1;
+      let earliest;
+      for (const track of tracks) {
+        const point = track.points[prefix(track.points, time, pointTime)];
+        if (point && (!earliest || point[0] < earliest[0])) earliest = point;
+      }
+      if (!earliest) continue;
+      state.day = day;
+      state.second = earliest[0];
+      refresh();
+      const [, lon, lat] = earliest;
+      if (!map.getBounds().contains([lat, lon])) map.panTo([lat, lon]);
+      return;
+    }
+  } finally {
+    seekingAircraft = false;
+    E('nextAircraft').disabled = false;
+    renderFlights();
+    if (stillAtOrigin()) E('flightNote').textContent = result;
+  }
 }
 function ensureRegionalDate() {
+  for (const week of replayWeeks()) ensureAircraft(days.indexOf(week));
   const months = new Set([days[state.day - 1], current(), days[state.day + 1]].filter(Boolean).map(day => day.slice(5, 7)));
   for (const month of months) requestArchive('hms-' + month, '/data/pnw-hms-' + month + '.json', data => {
     Object.assign(regionalHms.hotspots, data.hotspots);
@@ -1190,23 +1352,6 @@ function ensureRegionalDate() {
       refresh();
     }
   });
-  for (const week of replayWeeks()) {
-    requestArchive('air-' + week, '/data/pnw-air-' + week + '.json', data => {
-      regionalTracks.set(week, data.days);
-    }, () => {
-      const needed = replayWeeks();
-      for (const cached of regionalTracks.keys()) {
-        if (regionalTracks.size <= 4) break;
-        if (needed.has(cached) || archiveRequests.get('air-' + cached) === 'loading') continue;
-        regionalTracks.delete(cached);
-        archiveRequests.delete('air-' + cached);
-      }
-      if (state.mode === 'archive' && state.scope === 'pnw' && needed.has(week)) {
-        indexedDay = null;
-        renderFlights();
-      }
-    });
-  }
 }
 function ensureRegionalSources() {
   const surveys = ['regional-infrared.json', ...['infrared', 'supplement'].flatMap(kind =>
@@ -1230,6 +1375,14 @@ function setArchive(data) {
   coverageSets.reports = new Set(archive.coverage.reportDates);
   coverageSets.smoke = new Set(archive.coverage.smokeArchiveDates);
   if (!fires.has(state.selected)) state.selected = claremont;
+  const seenShifts = new Set();
+  mappedShifts = [...ops, ...regionalShifts].filter(row => {
+    if (row.kind !== 'ground' || !fires.has(row.incident) || !hasMappedShift(row)) return false;
+    const key = row.day + ':' + row.incident;
+    if (seenShifts.has(key)) return false;
+    seenShifts.add(key);
+    return true;
+  }).sort((a, b) => a.day.localeCompare(b.day));
   const coverage = archive.coverage;
   const shifts = [...ops, ...regionalShifts].filter(row => row.workAreas?.length && fires.has(row.incident)).length;
   E('archiveSummary').textContent = number(coverage.incidents) + ' wildfire records · ' + number(coverage.footprints) +
@@ -1307,6 +1460,7 @@ function refresh() {
   syncLayers();
   if (state.mode === 'archive') {
     if (state.scope === 'pnw') ensureRegionalDate();
+    else ensureAircraft(state.day);
     if (shown.perimeters) requestArchive('satellitePerimeters', '/data/satellite-perimeters.json',
       rows => { satellitePerimeters = rows; },
       () => { if (state.mode === 'archive') renderStatic(); });
@@ -1470,14 +1624,19 @@ function wireControls() {
     refresh();
     focusFire();
   });
-  E('nextShift').addEventListener('click', () => {
+  E('nextShift').addEventListener('click', async () => {
     const row = nearestMappedShift();
-    if (!row) return;
-    stopReplay();
-    state.day = days.indexOf(row.day);
-    state.second = 14 * 3600;
-    refresh();
-    focusFire();
+    if (row) {
+      jumpToShift(row);
+    } else if (state.scope === 'boise') {
+      const previousDate = current();
+      E('mapScope').value = 'idaho';
+      await changeScope('idaho');
+      if (state.view !== 'idaho') return;
+      const choices = shiftChoices();
+      const next = choices.find(shift => shift.day > previousDate) || choices.at(-1);
+      if (next) jumpToShift(next);
+    }
   });
   E('areaButton').addEventListener('click', () => {
     map.fitBounds(region.getBounds(), { padding: [18, 18] });
@@ -1532,17 +1691,7 @@ function wireControls() {
     }
     refresh();
   });
-  E('nextAircraft').addEventListener('click', () => {
-    const time = Math.min(...(tracksAt(current()) ?? []).flatMap(track => {
-      const next = track.points[prefix(track.points, state.second, pointTime)];
-      return next ? [next[0]] : [];
-    }));
-    if (Number.isFinite(time)) {
-      stopReplay();
-      state.second = time;
-      refresh();
-    }
-  });
+  E('nextAircraft').addEventListener('click', jumpToAircraft);
   E('resetReplay').addEventListener('click', () => {
     stopReplay();
     seasonStarted = false;
@@ -1586,14 +1735,6 @@ async function main() {
     E('mapScope').value = directView;
     changeScope(directView);
   }
-  try {
-    archiveAir = await load('/data/aircraft.json');
-    indexedDay = null;
-  } catch (err) {
-    airError = err;
-    console.error(err);
-  }
-  renderFlights();
 }
 main().catch(err => {
   console.error(err);

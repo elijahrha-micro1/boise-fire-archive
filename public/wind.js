@@ -43,11 +43,15 @@ export function windField({ west, south, dx, dy, nx, ny, hours, data }) {
   };
 }
 
-export function windOverlay(map, pane) {
+export function windOverlay(map, pane, exposurePane) {
   const canvas = document.createElement('canvas');
   canvas.className = 'wind-flow';
   canvas.setAttribute('aria-hidden', 'true');
   const ctx = canvas.getContext('2d');
+  const arrows = document.createElement('canvas');
+  arrows.className = 'wind-flow wind-exposure';
+  arrows.setAttribute('aria-hidden', 'true');
+  const arrowContext = arrows.getContext('2d');
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   let width = 0;
   let height = 0;
@@ -57,9 +61,7 @@ export function windOverlay(map, pane) {
 
   function sample(x, y) {
     const ll = map.containerPointToLatLng([x, y]);
-    const value = field?.sample(ll.lat, ll.lng, hour);
-    if (value && exposure) value.exposed = exposure(ll.lat, ll.lng);
-    return value;
+    return field?.sample(ll.lat, ll.lng, hour);
   }
 
   function seed() {
@@ -72,20 +74,63 @@ export function windOverlay(map, pane) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     width = size.x;
     height = size.y;
-    canvas.style.width = width + 'px';
-    canvas.style.height = height + 'px';
     const pixelWidth = Math.round(width * dpr);
     const pixelHeight = Math.round(height * dpr);
-    if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
-    if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const origin = map.containerPointToLayerPoint([0, 0]);
-    canvas.style.transform = 'translate3d(' + origin.x + 'px,' + origin.y + 'px,0)';
+    const transform = 'translate3d(' + origin.x + 'px,' + origin.y + 'px,0)';
+    for (const context of [ctx, arrowContext]) {
+      const target = context.canvas;
+      target.style.width = width + 'px';
+      target.style.height = height + 'px';
+      if (target.width !== pixelWidth) target.width = pixelWidth;
+      if (target.height !== pixelHeight) target.height = pixelHeight;
+      context.setTransform(dpr, 0, 0, dpr, 0, 0);
+      target.style.transform = transform;
+    }
     const count = Math.min(210, Math.max(50, Math.round(width * height / 3400)));
     particles = Array.from({ length: count }, seed);
     previous = null;
     ctx.clearRect(0, 0, width, height);
     if (reduced.matches) drawArrows();
+    drawExposure();
+  }
+
+  function drawExposure() {
+    arrowContext.clearRect(0, 0, width, height);
+    if (!field || !exposure) return;
+    const cellSize = 62;
+    const anchors = new Map();
+    for (const point of exposure.pointsIn(map.getBounds())) {
+      const { x, y } = map.latLngToContainerPoint(point);
+      if (x < 0 || y < 0 || x > width || y > height) continue;
+      const column = Math.floor(x / cellSize);
+      const row = Math.floor(y / cellSize);
+      const key = row + ':' + column;
+      const center = (x - (column + .5) * cellSize) ** 2 + (y - (row + .5) * cellSize) ** 2;
+      if (center < (anchors.get(key)?.center ?? Infinity)) anchors.set(key, { point, x, y, center });
+    }
+    arrowContext.beginPath();
+    for (const { point, x, y } of anchors.values()) {
+      const wind = exposure.windAt(...point);
+      if (!wind || wind.speed < .5) continue;
+      const east = wind.east / wind.speed;
+      const south = -wind.north / wind.speed;
+      const tipX = x + 11 * east;
+      const tipY = y + 11 * south;
+      arrowContext.moveTo(x - 12 * east, y - 12 * south);
+      arrowContext.lineTo(tipX, tipY);
+      arrowContext.moveTo(tipX - 7 * east - 5 * south, tipY - 7 * south + 5 * east);
+      arrowContext.lineTo(tipX, tipY);
+      arrowContext.lineTo(tipX - 7 * east + 5 * south, tipY - 7 * south - 5 * east);
+    }
+    arrowContext.lineCap = 'round';
+    arrowContext.lineJoin = 'round';
+    arrowContext.strokeStyle = '#fff8e9';
+    arrowContext.lineWidth = 6.5;
+    arrowContext.stroke();
+    arrowContext.strokeStyle = '#b32326';
+    arrowContext.lineWidth = 3.2;
+    arrowContext.stroke();
   }
 
   function drawArrows() {
@@ -100,7 +145,7 @@ export function windOverlay(map, pane) {
       const tipX = x + a * length;
       const tipY = y + b * length;
       ctx.globalAlpha = .8 * value.edge;
-      ctx.strokeStyle = value.exposed ? '#b92925' : colorFor(value.speed);
+      ctx.strokeStyle = colorFor(value.speed);
       ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.lineTo(tipX, tipY);
@@ -133,7 +178,7 @@ export function windOverlay(map, pane) {
       const nextX = p.x + value.east * elapsed * 3.8;
       const nextY = p.y - value.north * elapsed * 3.8;
       ctx.globalAlpha = .86 * value.edge;
-      ctx.strokeStyle = value.exposed ? '#b92925' : colorFor(value.speed);
+      ctx.strokeStyle = colorFor(value.speed);
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
       ctx.lineTo(nextX, nextY);
@@ -174,19 +219,23 @@ export function windOverlay(map, pane) {
   return {
     setExposure(next) {
       exposure = next;
-      if (field && reduced.matches) drawArrows();
+      if (exposure) exposurePane.append(arrows);
+      else arrows.remove();
+      drawExposure();
     },
     set(next, atHour) {
       hour = atHour;
       if (!next) {
         stop();
         canvas.remove();
+        arrows.remove();
         field = null;
         return;
       }
       if (next !== field) {
         field = next;
         pane.append(canvas);
+        if (exposure) exposurePane.append(arrows);
         resize();
       } else if (reduced.matches) drawArrows();
       start();
