@@ -62,6 +62,7 @@
           <label><input type="checkbox" data-layer="irHeat" checked> Forest Service infrared heat</label>
           <label><input type="checkbox" data-layer="later"> Later mapped footprints</label>
           <label><input type="checkbox" data-layer="smoke" checked> NOAA smoke extent</label>
+          <label><input type="checkbox" data-layer="modeledSmoke"> Modeled near-surface smoke</label>
           <label><input type="checkbox" data-layer="wind" checked> Modeled wind flow</label>
           <label><input type="checkbox" data-layer="exposure"> Highlight downwind exposure</label>
           <label><input type="checkbox" data-layer="stations" checked> Weather station observations</label>
@@ -84,6 +85,7 @@
               <span><i class="key-ground"></i> Shift work area</span>
               <span><i class="key-line"></i> Shift map line</span>
             </div>
+            <div id="modeledSmokeStatus" class="key-note" hidden></div>
             <div id="dropNote" class="key-note">Illustrative drops <b class="blue">water</b> / <b class="crimson">retardant</b></div>
           </div>
           <ul id="airKey" aria-label="Aircraft and track colors"></ul>
@@ -104,6 +106,7 @@
             <h2 id="incidentTitle">Claremont</h2>
             <p id="incidentSubtitle" class="incident-subtitle">Ada County, ID</p>
             <p id="incidentStatus" class="incident-status"></p>
+            <a id="stateFireSource" target="_blank" rel="noopener" hidden>Washington DNR record ↗</a>
             <div class="fire-metrics">
               <div><span id="acreage">—</span><small id="acreLabel">Reported acres</small></div>
               <div><span id="containment">—</span><small>Containment</small></div>
@@ -203,8 +206,9 @@
       <p>Dashed amber outlines fill some gaps in dated agency mapping using NASA FEDS detections. They expire within 24 hours or when a substantially overlapping agency footprint becomes available. They do not count toward burned acreage. Aircraft tracks alone do not establish a fire location.</p>
       <p>Orange-red fill marks inferred activity around recent satellite detections within a dated perimeter. Detections outside a dated perimeter remain points. The satellite window is six hours and the infrared layer can show surveys up to 36 hours old. The painted area is an estimate around detected heat.</p>
       <p>NOAA heat detections may repeat for the same fire and may miss activity under clouds or smoke. Regional detections are grouped into hourly cells. The gray-violet smoke layer is on by default. Smoke appears during the satellite observation window listed by NOAA. Those polygons show visible plumes, which can drift far from their source. Streamlines show downwind flow from the hourly ECMWF IFS model at 10 meters. Station badges show observed METAR readings.</p>
+      <p>The optional near-surface smoke layer uses NOAA HRRR analyses sampled every six hours. It shows modeled smoke around 8 m above ground. Darker areas indicate higher concentrations, with display opacity increasing from roughly 3 to 200 µg/m³. The layer has separate timing from the visible smoke polygons.</p>
       <p>Red wind flow screens up to five miles beyond the selected fire. The screen uses wind speed and direction, Mapzen terrain elevation, and 2025 Annual NLCD. Bare ground and downhill terrain reduce reach. Open water and permanent ice break modeled surface spread. Treat the red flow as directional exposure only. Fire behavior and ember spotting can differ.</p>
-      <p class="source-links"><a href="https://gis.earthdata.nasa.gov/portal/home/item.html?id=e2e14a2a640b404c903976b2fb4467f8" target="_blank" rel="noopener">NASA FEDS ↗</a><a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Mapzen elevation ↗</a><a href="https://www.mrlc.gov/data/project/annual-nlcd" target="_blank" rel="noopener">Annual NLCD ↗</a><a target="_blank" rel="noopener" href="https://www.ospo.noaa.gov/products/land/hms.html">NOAA Hazard Mapping System ↗</a><a target="_blank" rel="noopener" href="https://open-meteo.com/en/docs/historical-weather-api">Historical weather API ↗</a><a href="https://mesonet.agron.iastate.edu/request/download.phtml" target="_blank" rel="noopener">IEM ASOS archive ↗</a></p>
+      <p class="source-links"><a href="https://gis.earthdata.nasa.gov/portal/home/item.html?id=e2e14a2a640b404c903976b2fb4467f8" target="_blank" rel="noopener">NASA FEDS ↗</a><a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Mapzen elevation ↗</a><a href="https://www.mrlc.gov/data/project/annual-nlcd" target="_blank" rel="noopener">Annual NLCD ↗</a><a target="_blank" rel="noopener" href="https://www.ospo.noaa.gov/products/land/hms.html">NOAA Hazard Mapping System ↗</a><a href="https://mesowest.utah.edu/html/hrrr/" target="_blank" rel="noopener">NOAA HRRR archive ↗</a><a target="_blank" rel="noopener" href="https://open-meteo.com/en/docs/historical-weather-api">Historical weather API ↗</a><a href="https://mesonet.agron.iastate.edu/request/download.phtml" target="_blank" rel="noopener">IEM ASOS archive ↗</a></p>
     </div>
   </dialog>
 </body>
