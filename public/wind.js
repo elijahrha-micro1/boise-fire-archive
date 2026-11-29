@@ -51,12 +51,15 @@ export function windOverlay(map, pane) {
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   let width = 0;
   let height = 0;
-  let field, particles = [], frame, previous, hour = 0;
+  let field, exposure, particles = [], frame, previous, hour = 0;
   let moving = false;
+  let resizeFrame;
 
   function sample(x, y) {
     const ll = map.containerPointToLatLng([x, y]);
-    return field?.sample(ll.lat, ll.lng, hour);
+    const value = field?.sample(ll.lat, ll.lng, hour);
+    if (value && exposure) value.exposed = exposure(ll.lat, ll.lng);
+    return value;
   }
 
   function seed() {
@@ -71,14 +74,17 @@ export function windOverlay(map, pane) {
     height = size.y;
     canvas.style.width = width + 'px';
     canvas.style.height = height + 'px';
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
+    const pixelWidth = Math.round(width * dpr);
+    const pixelHeight = Math.round(height * dpr);
+    if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+    if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const origin = map.containerPointToLayerPoint([0, 0]);
     canvas.style.transform = 'translate3d(' + origin.x + 'px,' + origin.y + 'px,0)';
     const count = Math.min(210, Math.max(50, Math.round(width * height / 3400)));
     particles = Array.from({ length: count }, seed);
     previous = null;
+    ctx.clearRect(0, 0, width, height);
     if (reduced.matches) drawArrows();
   }
 
@@ -94,7 +100,7 @@ export function windOverlay(map, pane) {
       const tipX = x + a * length;
       const tipY = y + b * length;
       ctx.globalAlpha = .8 * value.edge;
-      ctx.strokeStyle = colorFor(value.speed);
+      ctx.strokeStyle = value.exposed ? '#b92925' : colorFor(value.speed);
       ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.lineTo(tipX, tipY);
@@ -107,7 +113,9 @@ export function windOverlay(map, pane) {
   }
 
   function animate(now) {
-    const elapsed = previous === null ? 1 / 60 : Math.min(.05, (now - previous) / 1000);
+    frame = requestAnimationFrame(animate);
+    if (previous !== null && now - previous < 1000 / 30 - 2) return;
+    const elapsed = previous === null ? 1 / 30 : Math.min(.08, (now - previous) / 1000);
     previous = now;
     ctx.globalCompositeOperation = 'destination-in';
     ctx.fillStyle = 'rgb(0 0 0 / ' + Math.exp(-4.6 * elapsed) + ')';
@@ -125,7 +133,7 @@ export function windOverlay(map, pane) {
       const nextX = p.x + value.east * elapsed * 3.8;
       const nextY = p.y - value.north * elapsed * 3.8;
       ctx.globalAlpha = .86 * value.edge;
-      ctx.strokeStyle = colorFor(value.speed);
+      ctx.strokeStyle = value.exposed ? '#b92925' : colorFor(value.speed);
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
       ctx.lineTo(nextX, nextY);
@@ -135,7 +143,6 @@ export function windOverlay(map, pane) {
       p.life -= elapsed;
     }
     ctx.globalAlpha = 1;
-    frame = requestAnimationFrame(animate);
   }
 
   function stop() {
@@ -150,10 +157,14 @@ export function windOverlay(map, pane) {
   }
 
   map.on('movestart zoomstart', () => { moving = true; stop(); });
-  map.on('moveend zoomend resize', () => {
+  map.on('moveend resize', () => {
     moving = false;
-    resize();
-    start();
+    if (!field || resizeFrame != null) return;
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = null;
+      resize();
+      start();
+    });
   });
   reduced.addEventListener('change', () => {
     stop();
@@ -161,6 +172,10 @@ export function windOverlay(map, pane) {
     start();
   });
   return {
+    setExposure(next) {
+      exposure = next;
+      if (field && reduced.matches) drawArrows();
+    },
     set(next, atHour) {
       hour = atHour;
       if (!next) {
