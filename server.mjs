@@ -144,7 +144,7 @@ createServer(async (req, res) => {
     const tag = useGzip ? data.tag.replace('"', 'W/"') : data.tag;
     const headers = {
       'Content-Type': data.type, ETag: tag, Vary: 'Accept-Encoding',
-      'Cache-Control': url.startsWith('/data/') ? 'public, max-age=3600' : 'no-cache',
+      'Cache-Control': url.endsWith('.webp') ? 'public, max-age=3600' : 'no-cache',
       'X-Content-Type-Options': 'nosniff'
     };
     if (req.headers['if-none-match'] === tag) return res.writeHead(304, headers).end();
