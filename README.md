@@ -49,6 +49,12 @@ flowchart LR
 
 Python prepares the archived layers and the optional terrain tiles offline. GitHub versions those snapshots with the application. Render runs the Node.js server, which serves compressed files and provides the cached live-aircraft endpoint. HTML, CSS, and JavaScript run the app in the browser. Leaflet handles geographic navigation and markers, and Canvas renders burn scars, interpolated growth, and wind. The replay uses static files and does not require a database.
 
+## Storage and restarts
+
+The replay uses the Git-versioned files in `public/data/` as its durable archive. Render serves the files from the deployed revision. The server keeps file responses and the latest live ADS-B sample in memory. A restart clears those caches. Archive requests read the deployed files again, and the next live-aircraft request refreshes the sample from its upstream feed.
+
+Use free Neon Postgres in Oregon if a future feature needs to save records across Render restarts. Create a dedicated Neon project for Boise Fire Archive and scope its `DATABASE_URL` secret to the map's Render service. Keep the replay files in Git so deployments can reproduce the historical layers from a known revision.
+
 ## Rebuild the data
 
 The snapshot ships with the app. To rebuild it, install the Python dependencies and run the fetchers with a local cache. Collection requires reachable upstream archives and can take several minutes.
