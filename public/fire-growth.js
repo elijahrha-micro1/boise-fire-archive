@@ -31,7 +31,7 @@ export function footprintOverlay(map, pane) {
   const scar = document.createElement('canvas').getContext('2d');
   // Keep only a few decoded masks. The archive still holds their compressed PNGs.
   const masks = new Map();
-  const maskLimit = 8;
+  const minimumMaskLimit = 8;
   const projected = new WeakMap();
   const mercatorX = 1 / 6, mercatorY = 1 / 3;
   let dpr;
@@ -74,7 +74,8 @@ export function footprintOverlay(map, pane) {
     const ctx = tile.getContext('2d', { willReadFrequently: true });
     const entry = { tile, ctx, limit: -1 };
     masks.set(row, entry);
-    if (masks.size > maskLimit) masks.delete(masks.keys().next().value);
+    const limit = Math.max(minimumMaskLimit, segments.length);
+    while (masks.size > limit) masks.delete(masks.keys().next().value);
     const source = new Image();
     source.onload = () => {
       if (masks.get(row) !== entry) return;
