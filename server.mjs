@@ -5,6 +5,7 @@ import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { gzip as compress } from 'node:zlib';
+import { fetchForestClosures } from './forest-closures.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), 'public');
 const gzip = promisify(compress);
@@ -118,6 +119,29 @@ async function live() {
   };
 }
 
+const closureInterval = 15 * 60_000;
+let closureCheck = 0;
+let cachedClosures;
+let closureRequest;
+let closureFeedFailed = false;
+
+async function forestClosures() {
+  if (!closureRequest && Date.now() - closureCheck >= closureInterval) {
+    closureCheck = Date.now();
+    closureRequest = fetchForestClosures().then(sample => {
+      cachedClosures = sample;
+      closureFeedFailed = false;
+    }).catch(error => {
+      closureFeedFailed = true;
+      console.warn('USFS closure feed: ' + error.message);
+    }).finally(() => { closureRequest = null; });
+  }
+  await closureRequest;
+  const fallback = cachedClosures ? null : await content('/data/forest-closures-current.json');
+  const sample = cachedClosures ?? (fallback ? JSON.parse(fallback.body) : null);
+  return { ...sample, stale: closureFeedFailed, orders: sample?.orders ?? [] };
+}
+
 function sendJson(req, res, data, status = 200) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(req.method === 'HEAD' ? undefined : JSON.stringify(data));
@@ -132,8 +156,9 @@ createServer(async (req, res) => {
     const url = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
     if (url === '/api/health') return sendJson(req, res, { status: 'ok', archive: '2026-07–09', region: 'Idaho, Oregon, and Washington' });
     if (url === '/api/live-aircraft') return sendJson(req, res, await live());
+    if (url === '/api/forest-closures') return sendJson(req, res, await forestClosures());
     if (url !== '/' && url !== '/app.js' && url !== '/wind.js' && url !== '/fire-growth.js' && url !== '/spread.js' && url !== '/styles.css' &&
-        !/^\/data\/(archive|aircraft|ops-map|pnw|boise-wind|pnw-wind|boise-fire-growth|pnw-fire-growth|regional-shifts|regional-infrared|regional-weather|satellite-perimeters|spread-terrain|wa-dnr-incidents|washington-(infrared|supplement)-0[789]|pnw-hms-0[789]|pnw-modeled-smoke-(?:0[789]|10)|pnw-air-2026-0[789]-\d{2})\.json$/.test(url) &&
+        !/^\/data\/(archive|aircraft|ops-map|pnw|boise-wind|pnw-wind|boise-fire-growth|pnw-fire-growth|regional-shifts|regional-infrared|regional-weather|satellite-perimeters|spread-terrain|wa-dnr-incidents|forest-closures-2026|drought-weeks|drought-2026-(?:06|07|08|09)-\d{2}|washington-(infrared|supplement)-0[789]|pnw-hms-0[789]|pnw-modeled-smoke-(?:0[789]|10)|pnw-air-2026-0[789]-\d{2})\.json$/.test(url) &&
         !/^\/data\/ops-(claremont|crooked|kaiser-canyon|coleman-creek)-2026-0[789]-\d{2}-(ground|aviation)\.webp$/.test(url)) {
       res.writeHead(404).end('File not found');
       return;
