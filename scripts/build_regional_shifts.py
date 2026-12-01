@@ -66,8 +66,11 @@ REFERENCE_SHEETS = {
 }
 
 
-def extract_pdf(url, key, recognizer):
-    pdf = get(url, key + ".pdf", timeout=40)
+def extract_pdf(url, key, recognizer, limits=(-126, 40, -110, 50), cache_pdf=True):
+    if cache_pdf or (ARCHIVE / (key + ".pdf")).exists():
+        pdf = get(url, key + ".pdf", timeout=40)
+    else:
+        pdf = subprocess.check_output(["curl", "-fsSL", "--retry", "1", "--max-time", "40", url])
     first = PdfReader(io.BytesIO(pdf)).pages[0]
     views = [v.get_object() for v in first.get("/VP", ())]
     view = max(views, key=lambda v: (float(v["/BBox"][2])-float(v["/BBox"][0])) *
@@ -76,8 +79,9 @@ def extract_pdf(url, key, recognizer):
     measure = view["/Measure"].get_object()
     geo = np.array(measure["/GPTS"], dtype=float).reshape(-1, 2)
     uv = np.array(measure["/LPTS"], dtype=float).reshape(-1, 2)
-    if len(geo) < 4 or np.any((geo[:, 0] < 40) | (geo[:, 0] > 50) |
-                              (geo[:, 1] < -126) | (geo[:, 1] > -110)):
+    west, south, east, north = limits
+    if len(geo) < 4 or np.any((geo[:, 0] < south) | (geo[:, 0] > north) |
+                              (geo[:, 1] < west) | (geo[:, 1] > east)):
         raise ValueError("unexpected georeference")
     projection = CRS.from_wkt(str(measure["/GCS"].get_object()["/WKT"]))
     to_map = Transformer.from_crs(4326, projection, always_xy=True)

@@ -56,7 +56,7 @@ def drought_week(issued, region, bounds, zones):
             if not display.is_empty:
                 overlays.append(feature(shape(json_geometry(display)), {"level": level, "zone": name}))
     return dict(issued=issued.isoformat(), valid=valid.isoformat(), stamp=stamp, url=url,
-                zones=features(overlays), boise=[], pnw=[]), areas
+                zones=features(overlays)), areas
 
 
 def measure(weeks, scope, zones):
@@ -84,24 +84,35 @@ def measure(weeks, scope, zones):
         week[scope].append([stamp, *[round(area / ACRE, 3) for area in totals]])
 
 
-def build():
-    states, _ = state_bounds()
+def build(scope="pnw", codes=("ID", "OR", "WA")):
+    from shapely import bounds as geometry_bounds
+
+    states, geographic_region = state_bounds(codes=codes)
     zones = [project(geom, EQUAL_AREA) for _, geom in states]
-    boise = project(REGION, EQUAL_AREA)
-    region = union_all([boise, *zones])
-    display_zones = [(name.lower(), zone) for (name, _), zone in zip(states, zones)] + [("boise", boise)]
-    bounds = box(-125, 41.8, -110.8, 49.1)
+    display_zones = [(name.lower(), zone) for (name, _), zone in zip(states, zones)]
+    if scope == "pnw":
+        boise = project(REGION, EQUAL_AREA)
+        display_zones.append(("boise", boise))
+        geographic_region = union_all([geographic_region, REGION])
+    region = union_all([zone for _, zone in display_zones])
+    west, south, east, north = geometry_bounds(geographic_region)
+    bounds = box(west - .1, south - .1, east + .1, north + .1)
     first = START - timedelta(days=(START.weekday() - 3) % 7)
     dates = [first + timedelta(days=offset) for offset in range(0, (END - first).days + 1, 7)]
     with ThreadPoolExecutor(max_workers=4) as pool:
         weeks = list(pool.map(lambda issued: drought_week(issued, region, bounds, display_zones), dates))
-    measure(weeks, "boise", [boise])
-    measure(weeks, "pnw", zones)
-    # Use relative data paths so the checked-in outputs can be served by the archive's HTTP allowlist.
-    write("drought-weeks.json", [{key: value for key, value in week.items() if key != "zones"} for week, _ in weeks])
     for week, _ in weeks:
-        write(f"drought-{week['valid']}.json", week["zones"])
-    print(f"Built {len(weeks)} weekly maps and {sum(len(w['pnw']) for w, _ in weeks)} regional footprint updates.")
+        week[scope] = []
+        if scope == "pnw":
+            week["boise"] = []
+    if scope == "pnw":
+        measure(weeks, "boise", [boise])
+    measure(weeks, scope, zones)
+    prefix = "drought" if scope == "pnw" else f"{scope}-drought"
+    write(f"{prefix}-weeks.json", [{key: value for key, value in week.items() if key != "zones"} for week, _ in weeks])
+    for week, _ in weeks:
+        write(f"{prefix}-{week['valid']}.json", week["zones"])
+    print(f"Built {len(weeks)} weekly maps and {sum(len(w[scope]) for w, _ in weeks)} regional footprint updates.")
 
 
 if __name__ == "__main__":

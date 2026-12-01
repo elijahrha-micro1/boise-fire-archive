@@ -3,6 +3,7 @@ import concurrent.futures
 import csv
 import datetime as dt
 import io
+import gzip
 import json
 import math
 import re
@@ -56,6 +57,19 @@ def get(url, name, timeout=32):
 
 def write(name, value):
     (OUT / name).write_text(json.dumps(value, separators=(",", ":"), ensure_ascii=False))
+
+
+def read(name):
+    path = OUT / name
+    packed = path.with_name(path.name + ".gz")
+    if packed.is_file() and (not path.is_file() or packed.stat().st_mtime >= path.stat().st_mtime):
+        return json.loads(gzip.decompress(packed.read_bytes()))
+    return json.loads(path.read_bytes())
+
+
+def data_names(pattern):
+    return sorted({path.name.removesuffix(".gz") for template in (pattern, pattern + ".gz")
+                   for path in OUT.glob(template)})
 
 
 def timestamp(value):
@@ -146,10 +160,16 @@ def assemble_fires(region=REGION, stem=""):
     a_rows=fetch_wfigs(PERIMETER,"attr_",stem+"perimeters",region.bounds)
     out = {}
     polygons=[]
+    surveyed_ids = {
+        incident_id(row["properties"], "attr_") or (row["properties"].get("poly_IRWINID") or "").strip("{}").lower()
+        for row in a_rows
+        if local_day(row["properties"].get("poly_PolygonDateTime")) in DAYS and row["geometry"]
+    }
     for row in p_rows:
         a=row["properties"]
         g=row["geometry"]
-        if not g or not incident_id(a,"") or not within_window(a,"") or not region.covers(shape(g)):
+        ident = incident_id(a, "")
+        if not g or not ident or (not within_window(a, "") and ident not in surveyed_ids) or not region.covers(shape(g)):
             continue
         info=incidence(a,"")
         info["location"]=g["coordinates"][:2]
@@ -158,7 +178,7 @@ def assemble_fires(region=REGION, stem=""):
     for row in a_rows:
         a=row["properties"]
         k=incident_id(a,"attr_") or (a.get("poly_IRWINID") or "").strip("{}").lower()
-        if not k or not row["geometry"] or (k not in out and not within_window(a,"attr_")):
+        if not k or not row["geometry"] or (k not in out and k not in surveyed_ids and not within_window(a,"attr_")):
             continue
         geom=polygon_only(make_valid(shape(row["geometry"])))
         if geom.is_empty or not region.intersects(geom):
@@ -247,7 +267,7 @@ def report(day_url):
         text=page.extract_text(extraction_mode="layout")
         for line in text.splitlines():
             fields=re.split(r"\s{2,}",line.strip())
-            if len(fields)<13 or not re.fullmatch(r"(ID|OR|WA)-[A-Z0-9]{2,6}",fields[1]):
+            if len(fields)<13 or not re.fullmatch(r"[A-Z]{2}-[A-Z0-9]{2,6}",fields[1]):
                 continue
             # IMSR table uses aligned columns. Skip rows with missing fields that change column alignment.
             try:
