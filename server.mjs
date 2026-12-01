@@ -149,6 +149,28 @@ async function live(name) {
   };
 }
 
+async function liveAll() {
+  const names = Object.keys(areas).filter(name => name !== 'boise');
+  const results = [];
+  for (let i = 0; i < names.length; i += 3) {
+    results.push(...await Promise.all(names.slice(i, i + 3).map(live)));
+  }
+  const records = new Map();
+  for (const result of results) for (const track of result.records) {
+    if ((records.get(track.registration)?.observedAt ?? '') < track.observedAt) {
+      records.set(track.registration, track);
+    }
+  }
+  return {
+    area: 'all',
+    available: results.some(result => result.available),
+    stale: results.some(result => !result.available || result.stale),
+    sampledAt: results.map(result => result.sampledAt).filter(Boolean).sort().at(-1) ?? null,
+    sources: [...new Set(results.map(result => result.source).filter(Boolean))],
+    records: [...records.values()]
+  };
+}
+
 const closureInterval = 15 * 60_000;
 let closureCheck = 0;
 let cachedClosures;
@@ -194,6 +216,7 @@ createServer(async (req, res) => {
     if (url === '/api/health') return sendJson(req, res, { status: 'ok', archive: '2026-07–09', region: 'Idaho, Oregon, Washington, Colorado, Montana, and Utah' });
     if (url === '/api/live-aircraft') {
       const area = request.searchParams.get('area') || 'boise';
+      if (area === 'all') return sendJson(req, res, await liveAll());
       if (!Object.hasOwn(areas, area)) return sendJson(req, res, { error: 'Unknown aircraft coverage area' }, 400);
       return sendJson(req, res, await live(area));
     }

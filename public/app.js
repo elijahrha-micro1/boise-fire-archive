@@ -36,6 +36,11 @@ const scopes = {
   pnw: { name: 'Pacific Northwest', zones: ['idaho', 'oregon', 'washington'] },
   mtn: { name: 'Rocky Mountains', zones: ['colorado', 'montana', 'utah'] }
 };
+const replayRegions = ['pnw', 'mtn'];
+scopes.all = { name: 'All areas', zones: replayRegions.flatMap(scope => scopes[scope].zones) };
+const sourceScopes = (scope = state.scope) => scope === 'all' ? replayRegions : [scope];
+const regionalLayers = () => sourceScopes(state.scope === 'boise' ? 'pnw' : state.scope);
+const showingScope = scope => state.mode === 'archive' && sourceScopes().includes(scope);
 const scopeFor = view => Object.hasOwn(scopes, view) ? view : stateViews[view]?.scope || 'pnw';
 const stateNames = Object.fromEntries(Object.values(stateViews).map(({ code, name }) => [code, name]));
 const state = { ...initial, mode: 'archive', liveArea: 'boise', flight: null, live: null, playing: false, rate: 10, scope: 'boise', view: 'boise' };
@@ -123,6 +128,7 @@ const regionalArchives = new Map();
 let regionalShifts = [], mappedShifts = [];
 const satellitePerimeters = new Map();
 const terrainByScope = new Map();
+const terrainSources = new Map();
 let exposureKey;
 let exposureHour, exposureGrid;
 const exposureResults = new Map();
@@ -137,6 +143,7 @@ const shapeCache = new WeakMap();
 const archiveRequests = new Map();
 const pendingArchives = new Map();
 const regionalTracks = new Map();
+const dailyCombinedTracks = new Map();
 
 let opsChooserKey, displayedOps;
 let archiveAir, liveTimer, liveBoundary, replayFrame, seekingAircraft;
@@ -555,29 +562,32 @@ function renderDrought() {
     return;
   }
   const status = E('droughtDate');
-  const base = state.scope === 'mtn' ? 'mtn-drought' : 'drought';
-  const indexKey = base + '-weeks';
-  const droughtWeeks = droughtArchives.get(base);
-  if (!droughtWeeks) {
+  const stamp = replayTimestamp() / 1000;
+  const bases = regionalLayers().map(scope => scope === 'mtn' ? 'mtn-drought' : 'drought');
+  const weeks = bases.map(base => {
+    const indexKey = base + '-weeks';
+    requestArchive(indexKey, '/data/' + indexKey + '.json', rows => { droughtArchives.set(base, rows); }, renderDrought, 1);
+    const rows = droughtArchives.get(base);
+    return rows?.[prefix(rows, stamp, row => row.stamp) - 1];
+  });
+  if (!weeks.every(Boolean)) {
     E('droughtSource').hidden = true;
     E('droughtBreakdown').replaceChildren();
     delete E('droughtBreakdown').dataset.key;
     renderStaticLayer('drought', [], () => {});
-    status.textContent = archiveRequests.get(indexKey) === 'error' ?
+    status.textContent = bases.some(base => archiveRequests.get(base + '-weeks') === 'error') ?
       'The drought archive could not load.' : 'Loading weekly drought maps…';
-    requestArchive(indexKey, '/data/' + indexKey + '.json', weeks => { droughtArchives.set(base, weeks); }, renderDrought, 1);
     return;
   }
-  const stamp = replayTimestamp() / 1000;
-  const week = droughtWeeks[prefix(droughtWeeks, stamp, row => row.stamp) - 1];
-  if (!week) return;
-  const key = base + '-' + week.valid;
-  requestArchive(key, '/data/' + key + '.json', data => { droughtMaps.set(key, data); }, renderDrought, 1);
-  const geometry = droughtMaps.get(key);
+
+  const keys = bases.map((base, i) => base + '-' + weeks[i].valid);
+  const geometries = keys.map(key => {
+    requestArchive(key, '/data/' + key + '.json', data => { droughtMaps.set(key, data); }, renderDrought, 1);
+    return droughtMaps.get(key);
+  });
   const view = state.view;
-  renderStaticLayer('drought', [geometry, view], () => {
-    if (!geometry) return;
-    L.geoJSON(geometry, {
+  renderStaticLayer('drought', [view, ...geometries], () => {
+    for (const geometry of geometries.filter(Boolean)) L.geoJSON(geometry, {
       pane: 'drought', interactive: false,
       filter: ({ properties: p }) => p.zone === view || view === state.scope && scopes[state.scope].zones.includes(p.zone),
       style: ({ properties: p }) => {
@@ -586,25 +596,28 @@ function renderDrought() {
       }
     }).addTo(layers.drought);
   });
+  const week = weeks[0];
   const source = E('droughtSource');
   source.href = week.url;
   source.hidden = false;
   const heading = 'Released ' + displayDay(week.issued) + ' · data through ' + displayDay(week.valid) +
-    (archiveRequests.get(key) === 'error' ? ' · map unavailable' : '');
+    (keys.some(key => archiveRequests.get(key) === 'error') ? ' · map data incomplete' : '');
   if (status.textContent !== heading) status.textContent = heading;
-  const rows = week[state.scope];
-  const row = rows[prefix(rows, stamp, entry => entry[0]) - 1];
+  const rows = weeks.map((item, i) => {
+    const scope = sourceScopes()[i];
+    const rows = item[scope];
+    return rows[prefix(rows, stamp, entry => entry[0]) - 1];
+  });
   const breakdown = E('droughtBreakdown');
-  const statsKey = view + ':' + key + ':' + (row?.[0] ?? 'empty');
+  const statsKey = [view, ...keys, ...rows.map(row => row?.[0])].join(':');
   if (breakdown.dataset.key === statsKey) return;
   breakdown.dataset.key = statsKey;
-  const zones = scopes[state.scope].zones;
-  const offset = zones.indexOf(view) * 6;
-  const values = droughtClasses.map((_, i) => {
-    if (!row) return 0;
-    if (offset < 0) return zones.reduce((total, _, index) => total + row[1 + 6 * index + i], 0);
-    return row[1 + Math.max(0, offset) + i];
-  });
+  const values = droughtClasses.map((_, i) => rows.reduce((total, row, index) => {
+    if (!row) return total;
+    const zones = scopes[sourceScopes()[index]].zones;
+    return total + zones.reduce((sum, zone, j) =>
+      view === state.scope || view === zone ? sum + row[1 + 6 * j + i] : sum, 0);
+  }, 0));
   const total = values.reduce((sum, value) => sum + value, 0);
   breakdown.replaceChildren(...droughtClasses.map(([label, color], i) => {
     const entry = document.createElement('div');
@@ -656,31 +669,74 @@ function renderModeledSmoke() {
   const time = Math.floor(replayTimestamp() / 1000 / sixHours) * sixHours;
   const stamp = new Date(time * 1000);
   const month = stamp.toISOString().slice(5, 7);
-  const scope = state.scope === 'mtn' ? 'mtn' : 'pnw';
-  const key = scope + '-modeled-smoke-' + month;
-  requestArchive(key, '/data/' + key + '.json', data => {
-    smokeModels.set(key, { bounds: data.bounds, snapshots: new Map(data.snapshots) });
-  }, () => { if (state.mode === 'archive') renderModeledSmoke(); });
-  const model = smokeModels.get(key);
-  const png = model?.snapshots.get(time);
+  const models = regionalLayers().map(scope => {
+    const key = scope + '-modeled-smoke-' + month;
+    requestArchive(key, '/data/' + key + '.json', data => {
+      smokeModels.set(key, { bounds: data.bounds, snapshots: new Map(data.snapshots) });
+    }, () => { if (state.mode === 'archive') renderModeledSmoke(); });
+    const model = smokeModels.get(key);
+    return { scope, key, model, png: model?.snapshots.get(time) };
+  });
   const label = 'HRRR smoke · ' + displayDay(stamp.toISOString().slice(0, 10)) + ' · ' + boiseTime.format(stamp);
-  status.textContent = png ? label : png === '' ? label + ' · below display threshold' :
-    model || archiveRequests.get(key) === 'error' ? 'HRRR smoke unavailable at this time' : 'Loading HRRR smoke…';
-  renderStaticLayer('modeledSmoke', png ? [time, png] : [], () => {
-    if (!png) return;
-    const [west, south, east, north] = model.bounds;
-    L.imageOverlay('data:image/png;base64,' + png, [[south, west], [north, east]],
-      { pane: 'modeledSmoke', className: 'modeled-smoke', alt: label }).addTo(layers.modeledSmoke);
+  status.textContent = models.some(({ png }) => png) ? label :
+    models.every(({ png }) => png === '') ? label + ' · below display threshold' :
+    models.some(({ model, key }) => !model && archiveRequests.get(key) === 'loading') ? 'Loading HRRR smoke…' :
+      'HRRR smoke unavailable at this time';
+  renderStaticLayer('modeledSmoke', [state.scope, time, ...models.map(({ png }) => png)], () => {
+    for (const { scope, model, png } of models) {
+      if (!png) continue;
+      const [west, south, east, north] = model.bounds;
+      const image = L.imageOverlay('data:image/png;base64,' + png, [[south, west], [north, east]],
+        { pane: 'modeledSmoke', className: 'modeled-smoke', alt: label }).addTo(layers.modeledSmoke);
+      if (state.scope === 'all') clipSmoke(image.getElement(), scope, model.bounds);
+    }
   });
 }
 
+const smokeClips = new Map();
+function clipSmoke(image, scope, bounds) {
+  if (!smokeClips.has(scope)) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    const clip = document.createElementNS(ns, 'clipPath');
+    const [west, south, east, north] = bounds;
+    const topLeft = map.project([north, west], 0);
+    const bottomRight = map.project([south, east], 0);
+    const id = 'smoke-clip-' + scope;
+    clip.id = id;
+    clip.setAttribute('clipPathUnits', 'objectBoundingBox');
+    for (const { geometry } of regionalArchives.get(scope).region.features) {
+      const polygons = geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
+      for (const polygon of polygons) {
+        const path = document.createElementNS(ns, 'path');
+        path.setAttribute('clip-rule', 'evenodd');
+        path.setAttribute('d', polygon.map(ring => ring.map(([lon, lat], i) => {
+          const point = map.project([lat, lon], 0);
+          return (i ? 'L' : 'M') + ((point.x - topLeft.x) / (bottomRight.x - topLeft.x)).toFixed(6) + ' ' +
+            ((point.y - topLeft.y) / (bottomRight.y - topLeft.y)).toFixed(6);
+        }).join(' ') + 'Z').join(' '));
+        clip.append(path);
+      }
+    }
+    svg.setAttribute('width', '0');
+    svg.setAttribute('height', '0');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.style.position = 'absolute';
+    svg.append(clip);
+    document.body.append(svg);
+    smokeClips.set(scope, id);
+  }
+  image.style.clipPath = 'url(#' + smokeClips.get(scope) + ')';
+}
+
 function satelliteAt(time) {
-  const rows = satellitePerimeters.get(state.scope === 'mtn' ? 'mtn' : 'pnw') || [];
-  const end = prefix(rows, time, row => row[0]);
-  const start = prefix(rows, time - 86400, row => row[0]);
   const geometryField = state.scope === 'boise' ? 3 : 2;
-  return rows.slice(start, end).filter(row => row[1] > time && row[geometryField])
-    .map(row => row[geometryField]);
+  return regionalLayers().flatMap(scope => {
+    const rows = satellitePerimeters.get(scope) || [];
+    const end = prefix(rows, time, row => row[0]);
+    const start = prefix(rows, time - 86400, row => row[0]);
+    return rows.slice(start, end).filter(row => row[1] > time && row[geometryField]).map(row => row[geometryField]);
+  });
 }
 
 function renderStatic() {
@@ -858,8 +914,8 @@ function inspectWind(event) {
 function updateExposure(grid) {
   const status = E('exposureStatus');
   const enabled = shown.wind && shown.exposure;
-  const terrainScope = state.scope === 'mtn' ? 'mtn' : 'pnw';
-  const terrainKey = terrainScope === 'mtn' ? 'mtn-spread-terrain' : 'spread-terrain';
+  const sources = regionalLayers();
+  const terrainScope = state.scope === 'all' ? 'all' : sources[0];
   const terrain = terrainByScope.get(terrainScope);
   status.hidden = !enabled;
   if (!enabled || !grid || !terrain) {
@@ -873,10 +929,22 @@ function updateExposure(grid) {
       status.textContent = 'Waiting for modeled wind.';
       return;
     }
-    status.textContent = archiveRequests.get(terrainKey) === 'error' ? 'Terrain data unavailable.' : 'Loading terrain data…';
-    requestArchive(terrainKey, '/data/' + terrainKey + '.json', data => { terrainByScope.set(terrainScope, spreadTerrain(data)); }, () => {
-      if (state.mode === 'archive') updateExposure(windGrids.get(state.scope));
-    }, 2);
+    const keyFor = scope => scope === 'mtn' ? 'mtn-spread-terrain' : 'spread-terrain';
+    status.textContent = sources.some(scope => archiveRequests.get(keyFor(scope)) === 'error') ?
+      'Terrain data incomplete.' : 'Loading terrain data…';
+    for (const scope of sources) {
+      const key = keyFor(scope);
+      requestArchive(key, '/data/' + key + '.json', data => {
+        terrainSources.set(scope, data);
+        terrainByScope.set(scope, spreadTerrain(data));
+        if (replayRegions.every(region => terrainSources.has(region))) {
+          const [west, east] = replayRegions.map(region => terrainSources.get(region));
+          terrainByScope.set('all', spreadTerrain({ size: west.size, tiles: { ...west.tiles, ...east.tiles } }));
+        }
+      }, () => { if (showingScope(scope) || state.mode === 'archive' && state.scope === 'boise') {
+        updateExposure(windGrids.get(state.scope));
+      } }, 2);
+    }
     return;
   }
 
@@ -1150,7 +1218,7 @@ function renderDay() {
   const smokeLabel = archive.smoke[smokeDay] && coverageSets.smoke.has(smokeDay) ?
     number(smoke) + ' timed smoke shapes' : 'Smoke archive unavailable';
   const heatLabel = heat === undefined ?
-    (archiveRequests.get(state.scope + '-hms-' + day.slice(5, 7)) === 'error' ? 'Regional satellite layer unavailable' : 'Loading regional satellite layer…') :
+    (sourceScopes().some(scope => archiveRequests.get(scope + '-hms-' + day.slice(5, 7)) === 'error') ? 'Regional satellite layer unavailable' : 'Loading regional satellite layer…') :
     number(heat) + (state.scope !== 'boise' ? ' hourly heat cells' : ' heat detections') + ' · ' + smokeLabel;
   E('dailyCounts').textContent = number(launches) + ' fire discoveries · ' + heatLabel;
   const region = stateViews[state.view];
@@ -1162,8 +1230,30 @@ function renderDay() {
   E('dropNote').hidden = !shown.effects;
 }
 function tracksAt(day) {
-  return state.scope === 'boise' ? archiveAir?.days[day] : regionalTracks.get(aircraftKey(days.indexOf(day)))?.[day];
+  if (state.scope === 'boise') return archiveAir?.days[day];
+  const dayIndex = days.indexOf(day);
+  const bundles = sourceScopes().map(scope => regionalTracks.get(aircraftKey(dayIndex, scope))?.[day]);
+  if (bundles.length === 1) return bundles[0];
+  if (bundles.every(rows => !rows)) return;
+  const cached = dailyCombinedTracks.get(day);
+  if (sameItems(cached?.bundles, bundles)) return cached.tracks;
+  const aircraft = new Map();
+  for (const track of bundles.flatMap(rows => rows || [])) {
+    const existing = aircraft.get(track.registration);
+    if (!existing) aircraft.set(track.registration, track);
+    else {
+      const points = new Map(existing.points.map(point => [point[0], point]));
+      for (const point of track.points) if (!points.has(point[0])) points.set(point[0], point);
+      aircraft.set(track.registration, { ...existing, callsigns: [...new Set([...existing.callsigns, ...track.callsigns])],
+        points: [...points.values()].sort((a, b) => a[0] - b[0]) });
+    }
+  }
+  const tracks = [...aircraft.values()];
+  dailyCombinedTracks.set(day, { bundles, tracks });
+  if (dailyCombinedTracks.size > 5) dailyCombinedTracks.delete(dailyCombinedTracks.keys().next().value);
+  return tracks;
 }
+
 function tracksForDay() {
   if (indexedDay === state.day) return dayTracks;
   const registry = new Map();
@@ -1427,11 +1517,11 @@ function renderFlights(details = true) {
 function flightWeek(dayIndex) {
   return days[Math.floor(dayIndex / 7) * 7];
 }
-function aircraftKey(dayIndex = state.day) {
-  return state.scope === 'boise' ? 'boise-air' : state.scope + '-air-' + flightWeek(dayIndex);
+function aircraftKey(dayIndex = state.day, scope = state.scope) {
+  return scope === 'boise' ? 'boise-air' : scope + '-air-' + flightWeek(dayIndex);
 }
 function aircraftLoadFailed() {
-  return state.mode === 'archive' && archiveRequests.get(aircraftKey()) === 'error';
+  return state.mode === 'archive' && sourceScopes().some(scope => archiveRequests.get(aircraftKey(state.day, scope)) === 'error');
 }
 function requestArchive(key, url, apply, after, retries = 0) {
   if (archiveRequests.has(key)) return pendingArchives.get(key);
@@ -1447,24 +1537,39 @@ function requestArchive(key, url, apply, after, retries = 0) {
   return request;
 }
 function ensureWind() {
-  const scope = state.scope;
-  requestArchive('wind-' + scope, '/data/' + scope + '-wind.json', data => {
+  for (const scope of sourceScopes()) requestArchive('wind-' + scope, '/data/' + scope + '-wind.json', data => {
     windGrids.set(scope, windField(data));
-  }, () => {
-    if (state.mode === 'archive' && state.scope === scope) weather();
-  }, 2);
+    if (replayRegions.every(region => windGrids.has(region))) {
+      const [westGrid, eastGrid] = replayRegions.map(region => windGrids.get(region));
+      windGrids.set('all', { sample(lat, lon, hour) {
+        const a = westGrid.sample(lat, lon, hour), b = eastGrid.sample(lat, lon, hour);
+        if (!a || !b) return a || b;
+        const weight = a.edge + b.edge;
+        if (!weight) return a;
+        const east = (a.east * a.edge + b.east * b.edge) / weight;
+        const north = (a.north * a.edge + b.north * b.edge) / weight;
+        return { east, north, speed: Math.hypot(east, north), edge: Math.max(a.edge, b.edge),
+          from: (Math.atan2(-east, -north) * 180 / Math.PI + 360) % 360 };
+      } });
+    }
+  }, () => { if (showingScope(scope)) weather(); }, 2);
 }
 function ensureGrowth() {
-  const scope = state.scope;
-  requestArchive('growth-' + scope, '/data/' + scope + '-fire-growth.json', data => {
+  for (const scope of sourceScopes()) requestArchive('growth-' + scope, '/data/' + scope + '-fire-growth.json', data => {
     data.pieces = data.pieces.map(([stamp, geometry]) => [stamp, viewShape(geometry)]);
     growthData.set(scope, data);
-  }, () => {
-    if (state.mode === 'archive' && state.scope === scope) {
-      refresh();
+    if (!growthData.has('all') && replayRegions.every(region => growthData.has(region))) {
+      const sources = replayRegions.map(region => growthData.get(region));
+      const stamps = [...new Set(sources.flatMap(source => source.stats.map(row => row[0])))].sort((a, b) => a - b);
+      const stats = stamps.map(stamp => [stamp, ...sources.flatMap(({ stats, zones }) =>
+        stats[prefix(stats, stamp, row => row[0]) - 1]?.slice(1) ?? zones.map(() => 0))]);
+      growthData.set('all', { stats, zones: sources.flatMap(source => source.zones),
+        pieces: sources.flatMap(source => source.pieces).sort((a, b) => a[0] - b[0]),
+        growth: sources.flatMap(source => source.growth).sort((a, b) => a[0] - b[0]) });
     }
-  });
+  }, () => { if (showingScope(scope)) refresh(); });
 }
+
 function replayWeeks() {
   // Start with today's bundle and load the next week before playback crosses into it.
   return new Set([0, 7, -1, 1].map(offset => flightWeek(state.day + offset)).filter(Boolean));
@@ -1480,25 +1585,29 @@ function ensureAircraft(dayIndex) {
   }
   const week = flightWeek(dayIndex);
   if (!week) return;
-  const scope = state.scope;
-  const key = aircraftKey(dayIndex);
-  return requestArchive(key, '/data/' + key + '.json', data => {
-    regionalTracks.set(key, data.days);
-  }, () => {
-    const needed = new Set([...replayWeeks()].map(date => state.scope + '-air-' + date));
-    for (const cached of regionalTracks.keys()) {
-      if (regionalTracks.size <= 4) break;
-      if (needed.has(cached)) continue;
-      regionalTracks.delete(cached);
-      archiveRequests.delete(cached);
-    }
-    if (state.scope === scope && needed.has(key)) aircraftReady();
-  }, 2);
+  return Promise.all(sourceScopes().map(scope => {
+    const key = aircraftKey(dayIndex, scope);
+    return requestArchive(key, '/data/' + key + '.json', data => {
+      regionalTracks.set(key, data.days);
+    }, () => {
+      const needed = new Set(sourceScopes().flatMap(scope => [...replayWeeks()].map(date => scope + '-air-' + date)));
+      for (const cached of regionalTracks.keys()) {
+        if (regionalTracks.size <= 4 * sourceScopes().length) break;
+        if (needed.has(cached)) continue;
+        regionalTracks.delete(cached);
+        archiveRequests.delete(cached);
+      }
+      if (showingScope(scope) && needed.has(key)) aircraftReady();
+    }, 2);
+  }));
 }
 async function jumpToAircraft() {
   if (seekingAircraft) return;
   if (aircraftLoadFailed()) {
-    archiveRequests.delete(aircraftKey());
+    for (const scope of sourceScopes()) {
+      const key = aircraftKey(state.day, scope);
+      if (archiveRequests.get(key) === 'error') archiveRequests.delete(key);
+    }
     ensureAircraft(state.day);
     renderFlights();
     return;
@@ -1513,8 +1622,10 @@ async function jumpToAircraft() {
   try {
     for (let day = origin.day; day < days.length && stillAtOrigin(); day++) {
       if (!tracksAt(days[day])) {
-        const key = aircraftKey(day);
-        if (archiveRequests.get(key) === 'error') archiveRequests.delete(key);
+        for (const scope of sourceScopes()) {
+          const key = aircraftKey(day, scope);
+          if (archiveRequests.get(key) === 'error') archiveRequests.delete(key);
+        }
         await ensureAircraft(day);
       }
       if (!stillAtOrigin()) break;
@@ -1544,24 +1655,33 @@ async function jumpToAircraft() {
     if (stillAtOrigin()) E('flightNote').textContent = result;
   }
 }
+function syncCombinedDays(days) {
+  const combined = regionalArchives.get('all');
+  if (!combined) return;
+  const sources = replayRegions.map(scope => regionalArchives.get(scope));
+  for (const day of days) {
+    const heat = sources.flatMap(data => data.hotspots[day] || []);
+    heat.sort((a, b) => a[2].localeCompare(b[2]));
+    combined.hotspots[day] = heat;
+    combined.smoke[day] = { type: 'FeatureCollection', features: sources.flatMap(data => data.smoke[day]?.features || []) };
+  }
+}
 function ensureRegionalDate() {
-  const scope = state.scope;
-  const data = archive;
   for (const week of replayWeeks()) ensureAircraft(days.indexOf(week));
   const months = new Set([days[state.day - 1], current(), days[state.day + 1]].filter(Boolean).map(day => day.slice(5, 7)));
-  for (const month of months) {
+  for (const scope of sourceScopes()) for (const month of months) {
+    const data = regionalArchives.get(scope);
     const key = scope + '-hms-' + month;
     requestArchive(key, '/data/' + key + '.json', incoming => {
       Object.assign(data.hotspots, incoming.hotspots);
       Object.assign(data.smoke, incoming.smoke);
-    }, () => {
-      if (state.mode === 'archive' && state.scope === scope) refresh();
-    });
+      syncCombinedDays(new Set([...Object.keys(incoming.hotspots), ...Object.keys(incoming.smoke)]));
+    }, () => { if (showingScope(scope)) refresh(); });
   }
 }
-function ensureRegionalSources() {
-  const scope = state.scope;
-  const data = archive;
+
+function ensureRegionalSources(scope) {
+  const data = regionalArchives.get(scope);
   const months = ['07', '08', '09'];
   const surveys = scope === 'mtn' ? ['co', 'mt', 'ut'].flatMap(code =>
     months.map(month => 'mtn-infrared-' + code + '-' + month + '.json')) :
@@ -1570,26 +1690,25 @@ function ensureRegionalSources() {
   for (const name of surveys) requestArchive(name, '/data/' + name, rows => {
     data.infrared.push(...rows);
     data.infrared.sort((a, b) => a.validFrom.localeCompare(b.validFrom));
+    const combined = regionalArchives.get('all');
+    if (combined) combined.infrared = combineSurveys();
   }, () => {
-    if (state.mode === 'archive' && state.scope === scope) refresh();
+    if (showingScope(scope)) refresh();
   });
   if (scope === 'mtn') {
     requestArchive('mtn-shifts', '/data/mtn-shifts.json', rows => { regionalShifts.push(...rows); }, () => {
-      if (state.mode === 'archive' && state.scope === scope) {
-        setArchive(data);
+      if (showingScope(scope)) {
+        setArchive(archive);
         refresh();
       }
     });
-    requestArchive('mtn-weather', '/data/mtn-weather.json', rows => { data.weather.push(...rows); }, () => {
-      if (state.mode === 'archive' && state.scope === scope) weather();
-    });
-  } else {
-    requestArchive('regional-weather', '/data/regional-weather.json', rows => {
-      data.weather.push(...rows);
-    }, () => {
-      if (state.mode === 'archive' && state.scope === scope) weather();
-    });
   }
+  const weatherKey = scope === 'mtn' ? 'mtn-weather' : 'regional-weather';
+  requestArchive(weatherKey, '/data/' + weatherKey + '.json', rows => {
+    data.weather.push(...rows);
+    const combined = regionalArchives.get('all');
+    if (combined) combined.weather = replayRegions.flatMap(region => regionalArchives.get(region).weather);
+  }, () => { if (showingScope(scope)) weather(); });
 }
 
 function setArchive(data) {
@@ -1627,30 +1746,63 @@ function viewRegion() {
   return filter ? { type: 'FeatureCollection', features: archive.region.features.filter(feature => feature.properties.name === filter) } :
     archive.region;
 }
+function combineSurveys() {
+  const all = replayRegions.flatMap(scope => regionalArchives.get(scope).infrared);
+  return all.sort((a, b) => a.validFrom.localeCompare(b.validFrom));
+}
+async function loadRegionalArchive(scope) {
+  if (regionalArchives.has(scope)) return;
+  const [data, stateRecords] = await Promise.all([
+    load('/data/' + scope + '.json'),
+    scope === 'pnw' ? load('/data/wa-dnr-incidents.json').catch(error => {
+      console.warn(error.message);
+      return null;
+    }) : null
+  ]);
+  if (stateRecords) {
+    data.incidents = data.incidents.map(fire => stateRecords.linked[fire.id] ?
+      { ...fire, stateRecord: stateRecords.linked[fire.id] } : fire);
+    data.incidents.push(...stateRecords.additional);
+  }
+  regionalArchives.set(scope, { ...boiseArchive, ...data, hotspots: {}, smoke: {},
+    infrared: scope === 'pnw' ? [...boiseArchive.infrared] : [],
+    weather: scope === 'pnw' ? [...boiseArchive.weather] : [],
+    coverage: { ...boiseArchive.coverage, ...data.coverage, incidents: data.incidents.length } });
+}
+function combineRegions() {
+  if (regionalArchives.has('all')) return;
+  const sources = replayRegions.map(scope => regionalArchives.get(scope));
+  const unique = (rows, key) => [...new Map(rows.map(row => [key(row), row])).values()];
+  const incidents = unique(sources.flatMap(data => data.incidents), fire => fire.id);
+  const perimeters = unique(sources.flatMap(data => data.perimeters.features),
+    ({ properties: p }) => p.sourceObject ?? p.id + ':' + p.capturedAt);
+  const reports = unique(sources.flatMap(data => data.reports), row => row.id + ':' + row.day);
+  const archiveDays = key => [...new Set(sources.flatMap(data => data.coverage[key]))].sort();
+  regionalArchives.set('all', {
+    incidents, reports,
+    perimeters: { type: 'FeatureCollection', features: perimeters },
+    region: { type: 'FeatureCollection', features: sources.flatMap(data => data.region.features) },
+    hotspots: {}, smoke: {},
+    stations: unique(sources.flatMap(data => data.stations), station => station.id),
+    places: sources.flatMap(data => data.places),
+    infrared: combineSurveys(),
+    weather: sources.flatMap(data => data.weather),
+    coverage: { ...sources[0].coverage, incidents: incidents.length, matchedReports: reports.length,
+      footprints: new Set(perimeters.map(feature => feature.properties.id)).size,
+      reportDates: archiveDays('reportDates'), smokeArchiveDates: archiveDays('smokeArchiveDates') }
+  });
+  syncCombinedDays(new Set(sources.flatMap(data => [...Object.keys(data.hotspots), ...Object.keys(data.smoke)])));
+}
 async function changeScope(view) {
   if (state.view === view || state.mode !== 'archive') return;
   const scope = scopeFor(view);
   stopReplay();
   E('mapScope').disabled = true;
   try {
-    if (scope !== 'boise' && !regionalArchives.has(scope)) {
-      E('statusBanner').textContent = 'Loading ' + scopes[scope].name + '…';
-      const [data, stateRecords] = await Promise.all([
-        load('/data/' + scope + '.json'),
-        scope === 'pnw' ? load('/data/wa-dnr-incidents.json').catch(error => {
-          console.warn(error.message);
-          return null;
-        }) : null
-      ]);
-      if (stateRecords) {
-        data.incidents = data.incidents.map(fire => stateRecords.linked[fire.id] ?
-          { ...fire, stateRecord: stateRecords.linked[fire.id] } : fire);
-        data.incidents.push(...stateRecords.additional);
-      }
-      regionalArchives.set(scope, { ...boiseArchive, ...data, hotspots: {}, smoke: {},
-        infrared: scope === 'pnw' ? [...boiseArchive.infrared] : [],
-        weather: scope === 'pnw' ? [...boiseArchive.weather] : [],
-        coverage: { ...boiseArchive.coverage, ...data.coverage, incidents: data.incidents.length } });
+    if (scope !== 'boise') {
+      if (!regionalArchives.has(scope)) E('statusBanner').textContent = 'Loading ' + scopes[scope].name + '…';
+      await Promise.all(sourceScopes(scope).map(loadRegionalArchive));
+      if (scope === 'all') combineRegions();
     }
     if (state.mode !== 'archive') {
       return;
@@ -1667,13 +1819,14 @@ async function changeScope(view) {
     applyStateScene(view);
     setArchive(scope === 'boise' ? boiseArchive : regionalArchives.get(scope));
     region.clearLayers().addData(viewRegion());
+    map.setMinZoom(scope === 'all' ? 4 : 6);
     E('resetReplay').textContent = 'Return to ' + (fires.get(state.selected).name) + ' ↺';
     renderDirectory();
     drawPlaces();
     refresh();
     ensureWind();
     ensureGrowth();
-    if (scope !== 'boise') ensureRegionalSources();
+    if (scope !== 'boise') for (const region of sourceScopes()) ensureRegionalSources(region);
     if (scope !== 'boise') map.fitBounds(region.getBounds(), { padding: [18, 18] });
     else focusFire();
   } catch (error) {
@@ -1692,11 +1845,11 @@ function refresh() {
   if (state.mode === 'archive') {
     if (state.scope !== 'boise') ensureRegionalDate();
     else ensureAircraft(state.day);
-    const satelliteScope = state.scope === 'mtn' ? 'mtn' : 'pnw';
-    const satelliteKey = satelliteScope === 'mtn' ? 'mtn-satellite-perimeters' : 'satellite-perimeters';
-    if (shown.perimeters) requestArchive(satelliteKey, '/data/' + satelliteKey + '.json',
-      rows => { satellitePerimeters.set(satelliteScope, rows); },
-      () => { if (state.mode === 'archive') renderStatic(); });
+    if (shown.perimeters) for (const scope of regionalLayers()) {
+      const key = scope === 'mtn' ? 'mtn-satellite-perimeters' : 'satellite-perimeters';
+      requestArchive(key, '/data/' + key + '.json', rows => { satellitePerimeters.set(scope, rows); },
+        () => { if (state.mode === 'archive') renderStatic(); });
+    }
     updateFireEvidence();
     renderOpsChooser();
     renderDay();
@@ -1780,9 +1933,10 @@ function frameLiveArea() {
   const scene = stateViews[name];
   const data = name === 'boise' ? boiseArchive.region : {
     type: 'FeatureCollection',
-    features: liveBoundary?.features.filter(feature => feature.properties.name === scene.name) || []
+    features: liveBoundary?.features.filter(feature => name === 'all' || feature.properties.name === scene?.name) || []
   };
   region.clearLayers().addData(data);
+  map.setMinZoom(name === 'all' ? 4 : 6);
   if (region.getBounds().isValid()) map.fitBounds(region.getBounds(), { padding: [18, 18] });
 }
 function changeLiveArea(view) {
@@ -1790,7 +1944,7 @@ function changeLiveArea(view) {
   state.live = null;
   E('mapScope').value = view;
   for (const [registration, entry] of flightEntries) removeAircraft(registration, entry);
-  E('mapLabel').textContent = 'USGS TOPO · ' + (stateViews[view]?.name || 'Boise').toUpperCase() + ' AIRCRAFT';
+  E('mapLabel').textContent = 'USGS TOPO · ' + (stateViews[view]?.name || (view === 'all' ? 'All areas' : 'Boise')).toUpperCase() + ' AIRCRAFT';
   frameLiveArea();
   if (view !== 'boise') requestArchive('live-regions', '/data/live-regions.json',
     data => { liveBoundary = data; },
@@ -1807,14 +1961,14 @@ async function fetchLive() {
   if (state.mode !== 'live' || state.liveArea !== area) return;
   state.live = result;
   E('statusBanner').textContent = result.sampledAt ?
-    (result.stale ? 'Cached check · ' : 'Last check · ') + boiseTime.format(new Date(result.sampledAt)) : 'Current feed unavailable';
-  const coverage = area === 'boise' ? 'within 50 miles of Boise' : 'in and around ' + stateViews[area].name;
+    (result.stale ? (area === 'all' ? 'Some receiver feeds delayed · ' : 'Cached check · ') : 'Last check · ') + boiseTime.format(new Date(result.sampledAt)) : 'Current feed unavailable';
+  const coverage = area === 'boise' ? 'within 50 miles of Boise' :
+    area === 'all' ? 'from all six state receiver searches' : 'in and around ' + stateViews[area].name;
   const credit = E('liveCredit');
   credit.replaceChildren(document.createTextNode('Current aircraft observations ' + coverage +
     '. Receiver coverage varies. Refreshes every five minutes while open.'));
-  if (result.source) {
-    credit.append(' Source ', sourceLink(result.source, result.source === 'adsb.fi' ?
-      'https://adsb.fi/' : 'https://www.adsb.lol/docs/open-data/api'));
+  for (const source of result.sources || (result.source ? [result.source] : [])) {
+    credit.append(' ', sourceLink(source, source === 'adsb.fi' ? 'https://adsb.fi/' : 'https://www.adsb.lol/docs/open-data/api'));
   }
   renderFlights();
 }
@@ -1854,10 +2008,11 @@ function setMode(mode) {
     fireSurface.set(null, null, 0);
     armWindProbe(false);
     archiveView = [map.getCenter(), map.getZoom()];
-    changeLiveArea(stateViews[state.view] || state.view === 'boise' ? state.view : scopes[state.scope].zones[0]);
+    changeLiveArea(stateViews[state.view] || ['boise', 'all'].includes(state.view) ? state.view : scopes[state.scope].zones[0]);
     liveTimer = setInterval(fetchLive, 300_000);
   } else {
     region.clearLayers().addData(viewRegion());
+    map.setMinZoom(state.scope === 'all' ? 4 : 6);
     updateFireEvidence();
     if (archiveView) map.setView(...archiveView);
   }
