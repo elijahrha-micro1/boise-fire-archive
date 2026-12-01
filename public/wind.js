@@ -55,7 +55,7 @@ export function windOverlay(map, pane, exposurePane) {
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   let width = 0;
   let height = 0;
-  let field, exposure, particles = [], frame, previous, hour = 0;
+  let field, exposures = [], particles = [], frame, previous, hour = 0;
   let moving = false;
   let resizeFrame;
 
@@ -97,31 +97,35 @@ export function windOverlay(map, pane, exposurePane) {
 
   function drawExposure() {
     arrowContext.clearRect(0, 0, width, height);
-    if (!field || !exposure) return;
+    if (!field || exposures.length === 0) return;
     const cellSize = 62;
-    const anchors = new Map();
-    for (const point of exposure.pointsIn(map.getBounds())) {
-      const { x, y } = map.latLngToContainerPoint(point);
-      if (x < 0 || y < 0 || x > width || y > height) continue;
-      const column = Math.floor(x / cellSize);
-      const row = Math.floor(y / cellSize);
-      const key = row + ':' + column;
-      const center = (x - (column + .5) * cellSize) ** 2 + (y - (row + .5) * cellSize) ** 2;
-      if (center < (anchors.get(key)?.center ?? Infinity)) anchors.set(key, { point, x, y, center });
-    }
+    const bounds = map.getBounds();
     arrowContext.beginPath();
-    for (const { point, x, y } of anchors.values()) {
-      const wind = exposure.windAt(...point);
-      if (!wind || wind.speed < .5) continue;
-      const east = wind.east / wind.speed;
-      const south = -wind.north / wind.speed;
-      const tipX = x + 11 * east;
-      const tipY = y + 11 * south;
-      arrowContext.moveTo(x - 12 * east, y - 12 * south);
-      arrowContext.lineTo(tipX, tipY);
-      arrowContext.moveTo(tipX - 7 * east - 5 * south, tipY - 7 * south + 5 * east);
-      arrowContext.lineTo(tipX, tipY);
-      arrowContext.lineTo(tipX - 7 * east + 5 * south, tipY - 7 * south - 5 * east);
+    for (const exposure of exposures) {
+      // Thin arrows within each footprint so nearby fires retain their own arrows at wide zoom.
+      const anchors = new Map();
+      for (const point of exposure.pointsIn(bounds)) {
+        const { x, y } = map.latLngToContainerPoint(point);
+        if (x < 0 || y < 0 || x > width || y > height) continue;
+        const column = Math.floor(x / cellSize);
+        const row = Math.floor(y / cellSize);
+        const key = row + ':' + column;
+        const center = (x - (column + .5) * cellSize) ** 2 + (y - (row + .5) * cellSize) ** 2;
+        if (center < (anchors.get(key)?.center ?? Infinity)) anchors.set(key, { point, x, y, center });
+      }
+      for (const { point, x, y } of anchors.values()) {
+        const wind = exposure.windAt(...point);
+        if (!wind || wind.speed < .5) continue;
+        const east = wind.east / wind.speed;
+        const south = -wind.north / wind.speed;
+        const tipX = x + 11 * east;
+        const tipY = y + 11 * south;
+        arrowContext.moveTo(x - 12 * east, y - 12 * south);
+        arrowContext.lineTo(tipX, tipY);
+        arrowContext.moveTo(tipX - 7 * east - 5 * south, tipY - 7 * south + 5 * east);
+        arrowContext.lineTo(tipX, tipY);
+        arrowContext.lineTo(tipX - 7 * east + 5 * south, tipY - 7 * south - 5 * east);
+      }
     }
     arrowContext.lineCap = 'round';
     arrowContext.lineJoin = 'round';
@@ -218,8 +222,8 @@ export function windOverlay(map, pane, exposurePane) {
   });
   return {
     setExposure(next) {
-      exposure = next;
-      if (exposure) exposurePane.append(arrows);
+      exposures = next;
+      if (exposures.length) exposurePane.append(arrows);
       else arrows.remove();
       drawExposure();
     },
@@ -235,7 +239,7 @@ export function windOverlay(map, pane, exposurePane) {
       if (next !== field) {
         field = next;
         pane.append(canvas);
-        if (exposure) exposurePane.append(arrows);
+        if (exposures.length) exposurePane.append(arrows);
         resize();
       } else if (reduced.matches) drawArrows();
       start();
