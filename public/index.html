@@ -68,6 +68,8 @@
           <label><input type="checkbox" data-layer="stations" checked> Weather station observations</label>
           <label><input type="checkbox" data-layer="crews" checked> Shift divisions and sites</label>
           <label><input type="checkbox" data-layer="operations"> Georeferenced shift sheet</label>
+          <label><input type="checkbox" data-layer="closures"> Forest Service closures</label>
+          <label><input type="checkbox" data-layer="drought"> U.S. Drought Monitor</label>
           <label><input type="checkbox" data-layer="aircraft" checked> Aircraft and tracks</label>
           <label><input type="checkbox" data-layer="effects" checked> Illustrative water / retardant</label>
           <p class="layer-note">Illustrative spray plays near recent heat or a mapped perimeter. Water reaches ½ mile from the perimeter edge and retardant reaches ¼ mile.</p>
@@ -88,6 +90,7 @@
             <div id="modeledSmokeStatus" class="key-note" hidden></div>
             <div id="dropNote" class="key-note">Illustrative drops <b class="blue">water</b> / <b class="crimson">retardant</b></div>
           </div>
+          <div id="closureKey" class="key-note" hidden><i class="key-closure"></i> Forest Service order boundary</div>
           <ul id="airKey" aria-label="Aircraft and track colors"></ul>
           <div class="key-note">Dashed track segments are estimated.</div>
         </details>
@@ -100,6 +103,10 @@
       </section>
 
       <aside class="inspector" aria-label="Fire and aircraft records">
+        <section id="closureCard" class="detail-block coverage-card" aria-labelledby="closureTitle" hidden>
+          <div class="detail-heading"><h3 id="closureTitle">Forest Service closures</h3><a href="https://apps.fs.usda.gov/fsgisx02/rest/services/r04/R04_Alerts_And_Closures_01/MapServer/0" target="_blank" rel="noopener">USFS ↗</a></div>
+          <p id="closureStatus" class="detail-note"></p>
+        </section>
         <div id="archiveDetails">
           <div class="incident-block">
             <div class="section-label">Incident record</div>
@@ -117,6 +124,12 @@
               <button id="nextSurvey" class="text-button" hidden>Jump to dated perimeter →</button>
             </div>
           </div>
+          <section id="droughtCard" class="detail-block" aria-labelledby="droughtTitle" hidden>
+            <div class="detail-heading"><h3 id="droughtTitle">Fire acreage by drought class</h3><a id="droughtSource" target="_blank" rel="noopener" hidden>Weekly map ↗</a></div>
+            <p id="droughtDate" class="detail-note"></p>
+            <dl id="droughtBreakdown" class="drought-breakdown"></dl>
+            <p id="droughtNote" class="detail-note">Newly mapped acres since the weekly release, through the replay time.</p>
+          </section>
           <section class="detail-block" aria-labelledby="staffTitle">
             <div class="detail-heading"><h3 id="staffTitle">Ground resources</h3><a id="staffSource" hidden target="_blank" rel="noopener">Daily report ↗</a></div>
             <div id="staffContent"></div>
@@ -200,6 +213,10 @@
       <p>National situation report totals appear when a report can be matched to the fire. Vector markers show documented division labels and operation sites for the selected date across the map. Some shifts also have traced incident lines. The incident panel can jump to a dated shift or open the published sheet. Markers show planned work areas. Crew GPS and travel tracks are unavailable.</p>
       <p class="source-links"><a href="https://ftp.wildfire.gov/public/incident_specific_maps/pacific_nw/2026_Incidents_Washington/" target="_blank" rel="noopener">Washington incident map archive ↗</a></p>
       <p class="source-links"><a target="_blank" rel="noopener" href="https://www.nifc.gov/nicc/incident-information/imsr?page=0">Daily reports ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Claremont/Products/" target="_blank" rel="noopener">Claremont map archive ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Crooked/products/" target="_blank" rel="noopener">Crooked map archive ↗</a></p>
+      <h3>Forest closures and drought</h3>
+      <p>Forest closure boundaries come from the Forest Service Intermountain Region GIS feed. The historical snapshot includes orders still listed when it was collected and uses their reported effective and end dates. Consult the linked signed order for exact restrictions and exceptions.</p>
+      <p>The U.S. Drought Monitor layer changes at the Thursday 8:30 AM Eastern release. The acreage breakdown assigns each newly mapped footprint to the drought categories published when that footprint first appeared, starting with the replay season. It clips and measures land in an equal-area projection and excludes satellite-only outlines and estimated growth.</p>
+      <p class="source-links"><a href="https://apps.fs.usda.gov/fsgisx02/rest/services/r04/R04_Alerts_And_Closures_01/MapServer/0" target="_blank" rel="noopener">Forest closure feed ↗</a><a href="https://droughtmonitor.unl.edu/About/WhatistheUSDM.aspx" target="_blank" rel="noopener">U.S. Drought Monitor ↗</a></p>
       <h3>Aircraft</h3>
       <p>Aircraft roles are inferred from registrations, types, operators, and tanker-like callsigns. Flight lead and mission assignments require separate evidence. The Claremont pair N406BT and N418BT are both FAA-registered Canadair CL-215T scoopers. Replay moves between fixes up to 90 seconds apart. The dashed portion is estimated from the two timestamps. After a longer gap begins, a faded last fix can remain for up to 30 seconds. Spray illustrates proximity to a mapped perimeter. Actual drops require separate documentation. Live aircraft refreshes within 50 miles of Boise. The fire, weather, and shift records are fixed to the archive dates.</p>
       <p class="source-links"><a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=QXYuEyjfc18">July 23 Claremont water operations ↗</a><a href="https://www.nwcg.gov/publications/pms505" target="_blank" rel="noopener">NWCG lead and flight roles ↗</a><a target="_blank" rel="noopener" href="https://www.adsb.lol/docs/open-data/historical">adsb.lol archive ↗</a><a target="_blank" rel="noopener" href="https://adsb.exposed/">ADSB Exposed ↗</a><a target="_blank" rel="noopener" href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0 ↗</a><a href="/data/aircraft.json" download>Aircraft data ↓</a><a href="https://adsb.fi/" target="_blank" rel="noopener">adsb.fi live feed ↗</a></p>

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "check": "node --check server.mjs && node --check public/app.js && node --check public/wind.js && node --check public/fire-growth.js && node --check public/spread.js"
+    "check": "node --check server.mjs && node --check forest-closures.mjs && node --check public/app.js && node --check public/wind.js && node --check public/fire-growth.js && node --check public/spread.js"
   },
   "engines": { "node": ">=22" }
 }
