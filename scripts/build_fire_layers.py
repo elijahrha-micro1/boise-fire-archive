@@ -50,6 +50,8 @@ def read_shapes(data):
             stem = name[:-4]
             norm = re.sub(r"\W|_", "", stem.lower())
             kind = next((kind for suffix, kind in PRODUCTS.items() if suffix in norm), None)
+            if not kind and "aircraft3" in norm:
+                kind = next((kind for kind in PRODUCTS.values() if norm.endswith(kind)), None)
             if not kind:
                 continue
             with shapefile.Reader(shp=io.BytesIO(archive.read(stem + ".shp")),
@@ -66,17 +68,30 @@ def read_shapes(data):
     return rows
 
 
+KML = {"k": "http://www.opengis.net/kml/2.2"}
+
+
+def kml_polygons(node):
+    def ring(parent):
+        coords = parent.findtext("k:LinearRing/k:coordinates", "", KML) if parent is not None else ""
+        tokens = coords.split()
+        if len(tokens) == 1:
+            flat = tokens[0].split(",")
+            # Some exported NIROPS KMZ products flatten all longitude/latitude/altitude triples.
+            if len(flat) > 3 and len(flat) % 3 == 0:
+                tokens = [",".join(flat[i:i + 3]) for i in range(0, len(flat), 3)]
+        points = [tuple(map(float, point.split(",")[:2])) for point in tokens]
+        return points if len(set(points)) >= 3 else []
+
+    for polygon in node.findall(".//k:Polygon", KML):
+        shell = ring(polygon.find("k:outerBoundaryIs", KML))
+        if shell:
+            holes = [points for hole in polygon.findall("k:innerBoundaryIs", KML) if (points := ring(hole))]
+            yield make_valid(Polygon(shell, holes))
+
+
 def read_kml(data, url):
-    kml = {"k": "http://www.opengis.net/kml/2.2"}
-    document = ET.fromstring(data)
-    polygons = []
-    for node in document.findall(".//k:Polygon", kml):
-        def ring(parent):
-            coords = parent.findtext("k:LinearRing/k:coordinates", namespaces=kml)
-            return [tuple(map(float, point.split(",")[:2])) for point in coords.split()]
-        shell = ring(node.find("k:outerBoundaryIs", kml))
-        holes = [ring(hole) for hole in node.findall("k:innerBoundaryIs", kml)]
-        polygons.append(make_valid(Polygon(shell, holes)))
+    polygons = list(kml_polygons(ET.fromstring(data)))
     if not polygons:
         return [], None
     stamp = re.search(r"(\d{8}_\d{6})Z", url)[1]
@@ -84,17 +99,49 @@ def read_kml(data, url):
     return [("perimeter", polygon_only(union_all(polygons)), {})], dt.datetime.strptime(stamp, "%Y%m%d_%H%M%S").replace(tzinfo=dt.UTC)
 
 
+def read_ir_kmz(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        document = ET.fromstring(archive.read("doc.kml"))
+    description = document.findtext("k:Document/k:description", "", KML)
+    plain_text = re.sub(r"<[^>]+>", "", description)
+    captured = re.search(r"Image Acquisition Date:\s*(\d{8})\s*Image Acquisition Time:\s*(\d{4})\s*\((MDT|PDT|UTC|Z)\)",
+                         plain_text, re.IGNORECASE)
+    stamp = None
+    if captured:
+        day, clock, zone = captured.groups()
+        zones = {"MDT": MT, "PDT": ZoneInfo("America/Los_Angeles")}
+        stamp = dt.datetime.strptime(day + clock, "%Y%m%d%H%M").replace(tzinfo=zones.get(zone.upper(), dt.UTC))
+
+    rows = []
+    for placemark in document.findall(".//k:Placemark", KML):
+        name = re.sub(r"[^a-z]", "", placemark.findtext("k:name", "", KML).lower())
+        kind = PRODUCTS.get(name)
+        if not kind:
+            continue
+        rows.extend((kind, geometry, {}) for geometry in kml_polygons(placemark))
+        if kind == "isolated":
+            for point in placemark.findall(".//k:Point/k:coordinates", KML):
+                if point.text:
+                    rows.append((kind, Point(*map(float, point.text.split(",")[:2])), {}))
+    return rows, stamp
+
+
 def survey(incident, url, slug, folder, siblings, zone=MT, limits=(-118, 42, -114, 45)):
     filename = url.rsplit("/", 1)[-1]
     data = get(url, f"ir-{slug}-{folder}-{filename}")
     local_day = dt.datetime.strptime(folder[:8], "%Y%m%d").date()
     precision = "scan"
-    if filename.endswith(".kml"):
+    if filename.lower().endswith(".kml"):
         rows, stamp = read_kml(data, url)
+    elif filename.lower().endswith(".kmz"):
+        rows, stamp = read_ir_kmz(data)
     else:
         rows = read_shapes(data)
         comments = [meta.get("Comments", "") for kind, _, meta in rows if kind == "perimeter"]
         stamp = next((parsed for comment in comments if (parsed := survey_time(comment))), None)
+        aircraft = re.match(r"(\d{8})_c(\d{4})_.*_Aircraft3_Shapefiles\.zip$", filename, re.IGNORECASE)
+        if stamp is None and aircraft:
+            stamp = dt.datetime.strptime("".join(aircraft.groups()), "%Y%m%d%H%M").replace(tzinfo=dt.UTC)
         if slug == "coleman":
             source_time = next((re.match(r"(\d{8}_\d{4})_Coleman(?:%20| )Creek_IR\.zip$", name, re.I) for name in siblings
                                 if re.match(r"\d{8}_\d{4}_Coleman(?:%20| )Creek_IR\.zip$", name, re.I)), None)
@@ -110,10 +157,10 @@ def survey(incident, url, slug, folder, siblings, zone=MT, limits=(-118, 42, -11
                                 if re.match(r"\d{8}_\d{4}_Crooked_IR\.gdb\.zip$", name)), None)
             if source_time:
                 stamp = dt.datetime.strptime(source_time[1], "%Y%m%d_%H%M").replace(tzinfo=MT)
-        if stamp is None or stamp.year != local_day.year:
-            precision = "package-day"
-            # A day-only product is eligible after its archive day is complete.
-            stamp = dt.datetime.combine(local_day + dt.timedelta(days=1), dt.time(), tzinfo=zone)
+    if stamp is None or stamp.year != local_day.year:
+        precision = "package-day"
+        # A day-only product is eligible after its archive day is complete.
+        stamp = dt.datetime.combine(local_day + dt.timedelta(days=1), dt.time(), tzinfo=zone)
     polygons = [geometry for kind, geometry, _ in rows if kind == "perimeter"]
     if not polygons or stamp is None:
         return None
@@ -193,7 +240,7 @@ def station_weather(station_names=STATIONS, cache="metar-fire-weather"):
     return list(stations.values())
 
 
-def census_places(region=REGION):
+def census_places(region=REGION, codes=("ID", "OR", "WA")):
     url = ("https://www2.census.gov/geo/docs/maps-data/data/gazetteer/"
            "2026_Gazetteer/2026_Gaz_place_national.zip")
     content = get(url, "census-places-2026.zip")
@@ -201,7 +248,7 @@ def census_places(region=REGION):
     with zipfile.ZipFile(io.BytesIO(content)) as data:
         raw = data.read(data.namelist()[0]).decode("utf-8-sig")
         for row in csv.DictReader(io.StringIO(raw), delimiter="|"):
-            if row["USPS"] not in {"ID", "OR", "WA"}:
+            if row["USPS"] not in codes:
                 continue
             lon, lat = float(row["INTPTLONG"]), float(row["INTPTLAT"])
             if not region.covers(Point(lon, lat)):

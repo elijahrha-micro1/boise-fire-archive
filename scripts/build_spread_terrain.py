@@ -12,7 +12,7 @@ import sys
 import numpy as np
 from PIL import Image
 
-from build_archive import get, write
+from build_archive import ARCHIVE, get, write
 from build_satellite_perimeters import mapped_footprints
 
 ELEVATION = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium"
@@ -25,10 +25,17 @@ COVER = {(70, 107, 159): 11, (209, 222, 248): 12, (179, 172, 159): 31}
 
 
 def image(url, params, cache_name):
-    loaded = Image.open(io.BytesIO(get(url + "?" + urlencode(params), cache_name, timeout=60)))
-    if loaded.size != (SIZE, SIZE):
-        raise ValueError(f"Unexpected grid size: {loaded.size} for {cache_name}")
-    return loaded
+    data = get(url + "?" + urlencode(params), cache_name, timeout=60)
+    try:
+        loaded = Image.open(io.BytesIO(data))
+        loaded.load()
+        if loaded.size != (SIZE, SIZE):
+            raise ValueError(f"Unexpected grid size: {loaded.size} for {cache_name}")
+        return loaded
+    except (OSError, ValueError):
+        # GeoServer sometimes responds to a transient error with a 200 XML report.
+        (ARCHIVE / cache_name).unlink(missing_ok=True)
+        raise
 
 
 @lru_cache(maxsize=200)
@@ -73,9 +80,9 @@ def tile(key):
     return f"{lat}:{lon}", base64.b64encode(packed).decode("ascii")
 
 
-def collect():
+def collect(scope="pnw"):
     tiles = set()
-    for _, geom in mapped_footprints():
+    for _, geom in mapped_footprints(scope):
         # The footprint can extend five miles from its dated perimeter.
         west, south, east, north = geom.bounds
         for lat in range(math.floor(south - .14), math.ceil(north + .14)):
@@ -99,7 +106,8 @@ def collect():
             break
     if not output:
         raise RuntimeError("No terrain grids are available")
-    write("spread-terrain.json", dict(size=SIZE, tiles=dict(sorted(output.items()))))
+    write("spread-terrain.json" if scope == "pnw" else f"{scope}-spread-terrain.json",
+          dict(size=SIZE, tiles=dict(sorted(output.items()))))
     print(f"Saved Mapzen elevation and 2025 Annual NLCD grids for {len(output)} tiles, {len(missing)} unavailable")
 
 

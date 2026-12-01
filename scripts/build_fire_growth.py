@@ -4,7 +4,6 @@ import base64
 from collections import defaultdict
 from datetime import datetime
 from io import BytesIO
-import json
 
 import numpy as np
 from PIL import Image
@@ -12,7 +11,7 @@ from pyproj import Transformer
 from shapely import STRtree, contains_xy, get_coordinates, get_parts, linestrings, make_valid, points, transform, union_all
 from shapely.geometry import Polygon, shape
 
-from build_archive import END, MT, OUT, REGION, polygon_only, write
+from build_archive import END, MT, OUT, REGION, data_names, polygon_only, read, write
 from build_pnw_archive import state_bounds
 
 EQUAL_AREA = Transformer.from_crs(4326, 5070, always_xy=True).transform
@@ -136,17 +135,13 @@ def build(scope, data, surveys, jurisdictions):
     print(scope, len(pieces), "footprint changes,", len(masks), "growth intervals,", stats[-1])
 
 
-def read(name):
-    return json.loads((OUT / name).read_text())
-
-
 if __name__ == "__main__":
     boise = read("archive.json")
     zone = project(REGION, EQUAL_AREA)
     build("boise", boise, boise["infrared"], [("Boise area", zone, zone.area)])
     states, _ = state_bounds(include_land_area=True)
     jurisdictions = [(name, project(geom, EQUAL_AREA), land) for name, geom, land in states]
-    regional_ir = ["regional-infrared.json", *(f"washington-{kind}-{month}.json"
+    regional_ir = ["regional-infrared.json", *data_names("oregon-infrared.json"), *(f"washington-{kind}-{month}.json"
                    for kind in ("infrared", "supplement") for month in ("07", "08", "09"))]
-    surveys = boise["infrared"] + [row for name in regional_ir if (OUT / name).exists() for row in read(name)]
+    surveys = boise["infrared"] + [row for name in regional_ir if data_names(name) for row in read(name)]
     build("pnw", read("pnw.json"), surveys, jurisdictions)

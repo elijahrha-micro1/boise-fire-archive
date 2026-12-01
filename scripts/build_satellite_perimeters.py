@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 from shapely import STRtree, make_valid
 from shapely.geometry import shape
 
-from build_archive import AFTER_END, OUT, REGION, START, feature, get, polygon_only, write
+from build_archive import AFTER_END, OUT, REGION, START, data_names, feature, get, polygon_only, read, write
 from build_pnw_archive import state_bounds
 
 FEDS = ("https://gis.earthdata.nasa.gov/portal/rest/services/FireTracking/"
@@ -28,7 +28,7 @@ def satellite_geometry(row):
     return make_valid(shape(dict(type="MultiPolygon", coordinates=rings)))
 
 
-def satellite_rows(region):
+def satellite_rows(region, scope):
     begin = START - dt.timedelta(days=1)
     end = dt.date.fromisoformat(AFTER_END) + dt.timedelta(days=1)
     while begin < end:
@@ -44,7 +44,7 @@ def satellite_rows(region):
         while True:
             params["resultOffset"] = offset
             query = FEDS + "?" + urlencode(params)
-            response = json.loads(get(query, f"nasa-feds-v2-{begin}-{stop}-{offset}.geojson", timeout=60))
+            response = json.loads(get(query, f"nasa-feds-v2-{scope + '-' if scope != 'pnw' else ''}{begin}-{stop}-{offset}.geojson", timeout=60))
             if "features" not in response:
                 raise ValueError(response.get("error", response))
             batch = response["features"]
@@ -57,25 +57,30 @@ def satellite_rows(region):
         begin = stop
 
 
-def mapped_footprints():
-    pnw = json.loads((OUT / "pnw.json").read_text())
-    for row in pnw["perimeters"]["features"]:
+def mapped_footprints(scope="pnw"):
+    data = read(f"{scope}.json")
+    for row in data["perimeters"]["features"]:
         time = row["properties"]["capturedAt"]
         if time:
             yield observed_time(time), make_valid(shape(row["geometry"]))
-    for name in ["archive.json", "regional-infrared.json", *
-                 sorted(path.name for path in OUT.glob("washington-*.json") if "supplement" in path.name or "infrared" in path.name)]:
-        rows = json.loads((OUT / name).read_text())
+    if scope == "pnw":
+        sources = ["archive.json", "regional-infrared.json", *
+                   data_names("oregon-infrared.json"), *
+                   sorted(path.name for path in OUT.glob("washington-*.json") if "supplement" in path.name or "infrared" in path.name)]
+    else:
+        sources = data_names(f"{scope}-infrared-*.json")
+    for name in sources:
+        rows = read(name)
         for row in rows["infrared"] if isinstance(rows, dict) else rows:
             yield observed_time(row["validFrom"]), make_valid(shape(row["perimeter"]["geometry"]))
 
 
-def collect():
-    _, region = state_bounds()
-    source_times, footprints = zip(*mapped_footprints())
+def collect(scope="pnw", codes=("ID", "OR", "WA")):
+    _, region = state_bounds(codes=codes)
+    source_times, footprints = zip(*mapped_footprints(scope))
     official = STRtree(footprints)
     events = defaultdict(dict)
-    for row in satellite_rows(region):
+    for row in satellite_rows(region, scope):
         prop = row["properties"]
         if not row["geometry"] or not prop["n_newpixels"] or prop["low_confidence_grouping"]:
             continue
@@ -109,7 +114,7 @@ def collect():
                 boise = feature(local.simplify(.0005, preserve_topology=True), outline["properties"]) if not local.is_empty else None
                 archive.append([start, end, outline, boise])
     archive.sort(key=lambda row: row[0])
-    write("satellite-perimeters.json", archive)
+    write("satellite-perimeters.json" if scope == "pnw" else f"{scope}-satellite-perimeters.json", archive)
     print(f"NASA FEDS supplementary outlines: {len(archive)} from {len(events)} satellite event IDs")
 
 

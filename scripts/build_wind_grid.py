@@ -13,6 +13,7 @@ from build_archive import DAYS, WEATHER, get, write
 GRIDS = {
     "boise": (-117.30, 42.80, 0.1375, 0.10, 17, 17),
     "pnw": (-124.95, 41.85, 0.55, 0.35, 27, 22),
+    "mtn": (-116, 36.85, 0.55, 0.40, 28, 32),
 }
 HOURS = len(DAYS) * 24
 
@@ -68,5 +69,5 @@ def build(name):
 
 
 if __name__ == "__main__":
-    for grid in GRIDS:
+    for grid in ("boise", "pnw"):
         build(grid)

@@ -27,23 +27,24 @@ STATIONS = {
 }
 
 
-def state_bounds(include_land_area=False):
+def state_bounds(include_land_area=False, codes=("ID", "OR", "WA")):
     data = get(STATES_URL, "us-states-2025-500k.zip")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         def part(ext):
             return io.BytesIO(archive.read(next(name for name in archive.namelist() if name.endswith(ext))))
         with shapefile.Reader(shp=part(".shp"), shx=part(".shx"), dbf=part(".dbf"), encoding="cp1252") as rows:
             states = [(row.record["NAME"], make_valid(shape(row.shape.__geo_interface__)), row.record["ALAND"])
-                      for row in rows.iterShapeRecords() if row.record["STUSPS"] in {"ID", "OR", "WA"}]
+                      for row in rows.iterShapeRecords() if row.record["STUSPS"] in codes]
     states.sort(key=lambda row: row[0])
     region = union_all([geometry for _, geometry, _ in states])
     prepare(region)
     return (states if include_land_area else [(name, geom) for name, geom, _ in states]), region
 
 
-def collect():
-    states, region = state_bounds()
-    fires, perimeters = assemble_fires(region, stem="pnw-id-or-wa-")
+def collect(scope="pnw", codes=("ID", "OR", "WA"), stations_by_code=STATIONS):
+    states, region = state_bounds(codes=codes)
+    stem = scope + "-" + "-".join(code.lower() for code in codes)
+    fires, perimeters = assemble_fires(region, stem=stem + "-")
     print("Fire records:", len(fires), "dated perimeter versions:", len(perimeters), flush=True)
     reports, report_days = [], []
     points = {day: [] for day in DAYS}
@@ -52,8 +53,8 @@ def collect():
     with concurrent.futures.ThreadPoolExecutor(max_workers=9) as pool:
         work = {pool.submit(report, item): "report" for item in report_index().items()}
         work.update({pool.submit(noaa, day, region, True): "hms" for day in DAYS + [AFTER_END]})
-        stations = pool.submit(station_weather, STATIONS, "pnw-metars-id-or-wa")
-        places = pool.submit(census_places, region)
+        stations = pool.submit(station_weather, stations_by_code, "pnw-metars-id-or-wa" if scope == "pnw" else stem + "-metars")
+        places = pool.submit(census_places, region, codes)
         for future in concurrent.futures.as_completed(work):
             try:
                 if work[future] == "report":
@@ -79,10 +80,10 @@ def collect():
     point_count = sum(map(len, points.values()))
     for month in sorted({day[5:7] for day in DAYS}):
         month_days = [day for day in DAYS if day[5:7] == month]
-        write("pnw-hms-" + month + ".json",
+        write(scope + "-hms-" + month + ".json",
               dict(hotspots={day: sorted(points[day], key=lambda row: row[2]) for day in month_days},
                    smoke={day: smokes[day] for day in month_days}))
-    write("pnw.json", dict(
+    write(scope + ".json", dict(
         region=features([feature(geometry.simplify(.005, preserve_topology=True), dict(name=name))
                          for name, geometry in states]),
         coverage=dict(incidents=len(incidents), starts=sum(f["startInWindow"] for f in incidents),

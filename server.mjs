@@ -4,11 +4,12 @@ import { createServer } from 'node:http';
 import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { gzip as compress } from 'node:zlib';
+import { gunzip as decompress, gzip as compress } from 'node:zlib';
 import { fetchForestClosures } from './forest-closures.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), 'public');
 const gzip = promisify(compress);
+const gunzip = promisify(decompress);
 const types = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -17,53 +18,79 @@ const types = {
   '.html': 'text/html; charset=utf-8'
 };
 const files = new Map();
-const aircraft = await content('/data/aircraft.json');
-const roster = new Map(Object.values(JSON.parse(aircraft.body).days).flat().map(
-  ({ registration, role, model, operator }) => [registration, { registration, role, model, operator }]
-));
+const maxCachedBytes = 72 * 1024 * 1024;
+let cachedBytes = 0;
+const rosterFile = await content('/data/aircraft-roster.json');
+const roster = new Map(JSON.parse(rosterFile.body).map(record => [record.registration, record]));
 
 function content(url) {
-  if (files.has(url)) return files.get(url);
+  if (files.has(url)) {
+    const entry = files.get(url);
+    files.delete(url);
+    files.set(url, entry);
+    return entry.pending;
+  }
   const ext = url.slice(url.lastIndexOf('.'));
   const file = resolve(root, '.' + url);
   if (!file.startsWith(root + sep) || !types[ext]) return null;
-  const pending = readFile(file).then(async body => ({
-    type: types[ext],
-    body,
-    compressed: ext === '.webp' ? null : await gzip(body),
-    tag: '"' + createHash('sha256').update(body).digest('hex').slice(0, 24) + '"'
-  })).catch(err => {
+  const entry = { bytes: 0 };
+  entry.pending = (async () => {
+    const packed = ext === '.json' ? await readFile(file + '.gz').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    }) : null;
+    const body = packed ? await gunzip(packed) : await readFile(file);
+    const compressed = packed ?? (ext === '.webp' ? null : await gzip(body));
+    entry.bytes = body.length + (compressed?.length || 0);
+    cachedBytes += entry.bytes;
+    for (const [key, value] of files) {
+      if (cachedBytes <= maxCachedBytes) break;
+      if (!value.bytes) continue;
+      files.delete(key);
+      cachedBytes -= value.bytes;
+    }
+    return { type: types[ext], body, compressed,
+      tag: '"' + createHash('sha256').update(body).digest('hex').slice(0, 24) + '"' };
+  })().catch(err => {
     files.delete(url);
     if (err.code !== 'ENOENT') throw err;
     return null;
   });
-  files.set(url, pending);
-  return pending;
+  files.set(url, entry);
+  return entry.pending;
 }
 
-const feeds = [
-  { name: 'adsb.fi', url: 'https://opendata.adsb.fi/api/v3/lat/43.615/lon/-116.2023/dist/44', retryAt: 0 },
-  { name: 'adsb.lol', url: 'https://api.adsb.lol/v2/point/43.615/-116.2023/44', retryAt: 0 }
+const areas = {
+  boise: [43.615, -116.2023, 44, 50],
+  idaho: [44.65, -114.55, 250],
+  oregon: [44.10, -120.55, 250],
+  washington: [47.37, -120.55, 235],
+  colorado: [39.00, -105.55, 225],
+  montana: [46.90, -109.70, 250],
+  utah: [39.33, -111.70, 205]
+};
+const feedHosts = [
+  { name: 'adsb.fi', base: 'https://opendata.adsb.fi/api/v3/lat' },
+  { name: 'adsb.lol', base: 'https://api.adsb.lol/v2/lat' }
 ];
 const interval = 5 * 60_000;
-let lastAttempt = 0;
-let lastLive;
-let liveRequest;
-let failure = false;
+const liveCaches = new Map();
 
-function miles(lat, lon) {
+function miles(lat1, lon1, lat2, lon2) {
   const radians = Math.PI / 180;
-  const h = Math.sin((lat - 43.615) * radians / 2) ** 2 +
-    Math.cos(43.615 * radians) * Math.cos(lat * radians) * Math.sin((lon + 116.2023) * radians / 2) ** 2;
+  const h = Math.sin((lat2 - lat1) * radians / 2) ** 2 +
+    Math.cos(lat1 * radians) * Math.cos(lat2 * radians) * Math.sin((lon2 - lon1) * radians / 2) ** 2;
   return 3958.76 * 2 * Math.asin(Math.sqrt(h));
 }
 
-async function refreshLive() {
-  lastAttempt = Date.now();
-  for (const feed of feeds) {
-    if (Date.now() < feed.retryAt) continue;
+async function refreshLive(area, cache) {
+  cache.lastAttempt = Date.now();
+  const [latitude, longitude, radius, maxMiles = radius * 1.150779] = area;
+  for (const feed of feedHosts) {
+    if (Date.now() < (cache.retryAt.get(feed.name) ?? 0)) continue;
     try {
-      const body = await fetch(feed.url, {
+      const url = feed.base + '/' + latitude + '/lon/' + longitude + '/dist/' + radius;
+      const body = await fetch(url, {
         signal: AbortSignal.timeout(7_000),
         headers: { 'User-Agent': 'BoiseFireArchive/1.0' }
       });
@@ -71,8 +98,8 @@ async function refreshLive() {
         if (body.status === 429) {
           const header = body.headers.get('retry-after');
           const now = Date.now();
-          feed.retryAt = /^\d+$/.test(header ?? '') ? now + Number(header) * 1000 :
-            Math.max(now, Date.parse(header) || now + 60 * 60_000);
+          cache.retryAt.set(feed.name, /^\d+$/.test(header ?? '') ? now + Number(header) * 1000 :
+            Math.max(now, Date.parse(header) || now + 60 * 60_000));
         }
         throw new Error('HTTP ' + body.status);
       }
@@ -84,38 +111,41 @@ async function refreshLive() {
       const sampledAt = Number.isFinite(upstreamTime) && upstreamTime > 0 ? upstreamTime : checkedAt;
       if (checkedAt - sampledAt > 120_000) throw new Error('Outdated response');
       const records = payload.ac.flatMap(ac => {
-        const airframe = roster.get(ac.r);
-        if (!airframe || !Number.isFinite(ac.lat) || !Number.isFinite(ac.lon) ||
-            !Number.isFinite(ac.alt_baro) || ac.alt_baro <= 0 || !Number.isFinite(ac.seen_pos) ||
-            ac.seen_pos < 0 || ac.seen_pos > 120 || miles(ac.lat, ac.lon) > 50) return [];
+        const airframe = roster.get(ac.r?.toUpperCase());
+        const { lat, lon, seen_pos: age } = Number.isFinite(ac.lat) ? ac : ac.lastPosition ?? {};
+        if (!airframe || !Number.isFinite(lat) || !Number.isFinite(lon) ||
+            !Number.isFinite(ac.alt_baro) || ac.alt_baro <= 0 || !Number.isFinite(age) ||
+            age < 0 || age > 120 || miles(latitude, longitude, lat, lon) > maxMiles) return [];
         return [{
-          ...airframe, callsign: ac.flight?.trim() || '', lat: ac.lat, lon: ac.lon,
-          altitude: ac.alt_baro, heading: ac.track, speed: ac.gs,
-          observedAt: new Date(sampledAt - ac.seen_pos * 1000).toISOString()
+          ...airframe, callsign: ac.flight?.trim() || '', lat, lon, altitude: ac.alt_baro, heading: ac.track, speed: ac.gs,
+          observedAt: new Date(sampledAt - age * 1000).toISOString()
         }];
       });
-      lastLive = { sampledAt: new Date(sampledAt).toISOString(), source: feed.name, records };
-      failure = false;
+      cache.sample = { sampledAt: new Date(sampledAt).toISOString(), source: feed.name, records };
+      cache.failure = false;
       return;
     } catch (err) {
       console.warn(feed.name + ' ' + err.message);
     }
   }
-  failure = true;
+  cache.failure = true;
 }
 
-async function live() {
-  if (!liveRequest && Date.now() - lastAttempt >= interval) {
-    liveRequest = refreshLive().finally(() => { liveRequest = null; });
+async function live(name) {
+  if (!liveCaches.has(name)) liveCaches.set(name, { lastAttempt: 0, retryAt: new Map(), failure: false });
+  const cache = liveCaches.get(name);
+  if (!cache.pending && Date.now() - cache.lastAttempt >= interval) {
+    cache.pending = refreshLive(areas[name], cache).finally(() => { cache.pending = null; });
   }
-  await liveRequest;
-  const freshEnough = lastLive && Date.now() - Date.parse(lastLive.sampledAt) < 2 * interval;
+  await cache.pending;
+  const freshEnough = cache.sample && Date.now() - Date.parse(cache.sample.sampledAt) < 2 * interval;
   return {
-    available: Boolean(lastLive),
-    stale: failure,
-    sampledAt: lastLive?.sampledAt ?? null,
-    source: lastLive?.source ?? null,
-    records: freshEnough ? lastLive.records : []
+    area: name,
+    available: Boolean(cache.sample),
+    stale: cache.failure,
+    sampledAt: cache.sample?.sampledAt ?? null,
+    source: cache.sample?.source ?? null,
+    records: freshEnough ? cache.sample.records : []
   };
 }
 
@@ -128,9 +158,15 @@ let closureFeedFailed = false;
 async function forestClosures() {
   if (!closureRequest && Date.now() - closureCheck >= closureInterval) {
     closureCheck = Date.now();
-    closureRequest = fetchForestClosures().then(sample => {
+    closureRequest = fetchForestClosures().then(async sample => {
+      closureFeedFailed = sample.failed.length > 0;
+      if (closureFeedFailed) {
+        const fallback = await content('/data/forest-closures-current.json');
+        const saved = fallback ? JSON.parse(fallback.body).orders : [];
+        const previous = cachedClosures?.orders ?? saved;
+        sample.orders.push(...previous.filter(row => sample.failed.includes(row.properties.provider)));
+      }
       cachedClosures = sample;
-      closureFeedFailed = false;
     }).catch(error => {
       closureFeedFailed = true;
       console.warn('USFS closure feed: ' + error.message);
@@ -153,13 +189,18 @@ createServer(async (req, res) => {
     return;
   }
   try {
-    const url = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
-    if (url === '/api/health') return sendJson(req, res, { status: 'ok', archive: '2026-07–09', region: 'Idaho, Oregon, and Washington' });
-    if (url === '/api/live-aircraft') return sendJson(req, res, await live());
+    const request = new URL(req.url, 'http://localhost');
+    const url = decodeURIComponent(request.pathname);
+    if (url === '/api/health') return sendJson(req, res, { status: 'ok', archive: '2026-07–09', region: 'Idaho, Oregon, Washington, Colorado, Montana, and Utah' });
+    if (url === '/api/live-aircraft') {
+      const area = request.searchParams.get('area') || 'boise';
+      if (!Object.hasOwn(areas, area)) return sendJson(req, res, { error: 'Unknown aircraft coverage area' }, 400);
+      return sendJson(req, res, await live(area));
+    }
     if (url === '/api/forest-closures') return sendJson(req, res, await forestClosures());
     if (url !== '/' && url !== '/app.js' && url !== '/wind.js' && url !== '/fire-growth.js' && url !== '/spread.js' && url !== '/styles.css' &&
-        !/^\/data\/(archive|aircraft|ops-map|pnw|boise-wind|pnw-wind|boise-fire-growth|pnw-fire-growth|regional-shifts|regional-infrared|regional-weather|satellite-perimeters|spread-terrain|wa-dnr-incidents|forest-closures-2026|drought-weeks|drought-2026-(?:06|07|08|09)-\d{2}|washington-(infrared|supplement)-0[789]|pnw-hms-0[789]|pnw-modeled-smoke-(?:0[789]|10)|pnw-air-2026-0[789]-\d{2})\.json$/.test(url) &&
-        !/^\/data\/ops-(claremont|crooked|kaiser-canyon|coleman-creek)-2026-0[789]-\d{2}-(ground|aviation)\.webp$/.test(url)) {
+        !/^\/data\/(archive|aircraft|aircraft-roster|live-regions|ops-map|pnw|mtn|mtn-wind|mtn-weather|mtn-fire-growth|mtn-shifts|mtn-spread-terrain|mtn-satellite-perimeters|mtn-hms-0[789]|mtn-infrared-(?:co|mt|ut)-0[789]|mtn-(?:modeled-smoke-(?:0[789]|10)|drought-(?:weeks|2026-(?:06|07|08|09)-\d{2}))|boise-wind|pnw-wind|boise-fire-growth|pnw-fire-growth|regional-shifts|regional-infrared|oregon-infrared|regional-weather|satellite-perimeters|spread-terrain|wa-dnr-incidents|forest-closures-2026|drought-weeks|drought-2026-(?:06|07|08|09)-\d{2}|washington-(infrared|supplement)-0[789]|pnw-hms-0[789]|pnw-modeled-smoke-(?:0[789]|10)|(?:pnw|mtn)-air-2026-0[789]-\d{2})\.json$/.test(url) &&
+        !/^\/data\/ops-(claremont|crooked|kaiser-canyon|coleman-creek|aspen-acres|sand-creek|babylon)-2026-0[789]-\d{2}-(ground|aviation)\.webp$/.test(url)) {
       res.writeHead(404).end('File not found');
       return;
     }

@@ -29,11 +29,11 @@ def unpack(url, name):
     return np.frombuffer(Blosc().decode(get(url, name, timeout=16)), dtype="<f8")
 
 
-def prepare_grid():
+def prepare_grid(bounds):
     example = prefix(dt.datetime(2026, 8, 4, 21, tzinfo=dt.UTC))
     x_coords, y_coords = [unpack(f"{example}/projection_{axis}_coordinate/0", f"hrrr-{axis}.zarr")
                           for axis in ("x", "y")]
-    w, s, e, n = BOUNDS
+    w, s, e, n = bounds
     mercator = Transformer.from_crs(4326, 3857, always_xy=True)
     inverse = Transformer.from_crs(3857, HRRR_PROJECTION, always_xy=True)
     left, bottom = mercator.transform(w, s)
@@ -74,8 +74,8 @@ def collect_snapshot(when, chunks):
     return int(when.timestamp()), base64.b64encode(out.getvalue()).decode("ascii")
 
 
-def collect():
-    chunks = prepare_grid()
+def collect(scope="pnw", bounds=BOUNDS):
+    chunks = prepare_grid(bounds)
     first = dt.datetime.combine(START, dt.time(), dt.UTC)
     stop = dt.datetime.combine(dt.date.fromisoformat(AFTER_END), dt.time(6), dt.UTC)
     periods = (stop - first) // dt.timedelta(hours=6)
@@ -86,7 +86,7 @@ def collect():
             output = [row for when, result in rows.items() if when.month == month and (row := result.result())]
             if not output:
                 continue
-            write(f"pnw-modeled-smoke-{month:02d}.json", dict(bounds=BOUNDS, snapshots=output))
+            write(f"{scope}-modeled-smoke-{month:02d}.json", dict(bounds=bounds, snapshots=output))
             print(f"HRRR smoke month {month:02d}: {len(output)} analyses", flush=True)
 
 
