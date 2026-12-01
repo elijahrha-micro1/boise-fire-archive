@@ -111,6 +111,8 @@ function renderError(message) {
 let map, region, placeLayer, archive, boiseArchive, pnwArchive, ops, days, fires, currentReport;
 let regionalShifts = [], mappedShifts = [];
 let satellitePerimeters = [], terrain, exposureKey;
+let exposureHour, exposureGrid;
+const exposureResults = new Map();
 const smokeTimes = new WeakMap();
 const smokeModels = new Map();
 let windLayer, fireSurface, windProbeArmed = false, archiveView;
@@ -246,6 +248,7 @@ function initMap() {
   map.on('moveend', () => {
     drawPlaces();
     renderFlights();
+    if (state.mode === 'archive') updateExposure(windGrids.get(state.scope));
   });
   map.on('click', inspectWind);
 }
@@ -822,51 +825,75 @@ function inspectWind(event) {
 }
 function updateExposure(grid) {
   const status = E('exposureStatus');
-  const fire = fires.get(state.selected);
-  const evidence = mappedPerimeters.get(fire.id);
-  const hour = Math.floor(windHour());
   const enabled = shown.wind && shown.exposure;
-  if (status.hidden === enabled) status.hidden = !enabled;
-  const active = Date.parse(fire.outAt) > replayTimestamp() || !fire.outAt;
-  const key = [enabled, state.scope, grid, fire, evidence?.shape, terrain, hour, active];
-  if (sameItems(exposureKey, key)) return;
-  const previous = exposureKey;
-  exposureKey = key;
-  if (!enabled || !active || previous?.[2] !== grid || previous?.[3] !== fire || previous?.[4] !== evidence?.shape) {
-    windLayer.setExposure(null);
-  }
-  if (!enabled) return;
-  if (!evidence || !active) {
-    status.textContent = 'Downwind overlay needs an active fire with a dated perimeter.';
-    return;
-  }
-  if (!terrain) {
+  status.hidden = !enabled;
+  if (!enabled || !grid || !terrain) {
+    if (exposureKey) {
+      exposureKey = null;
+      exposureResults.clear();
+      windLayer.setExposure([]);
+    }
+    if (!enabled) return;
+    if (!grid) {
+      status.textContent = 'Waiting for modeled wind.';
+      return;
+    }
     status.textContent = archiveRequests.get('terrain') === 'error' ? 'Terrain data unavailable.' : 'Loading terrain data…';
     requestArchive('terrain', '/data/spread-terrain.json', data => { terrain = spreadTerrain(data); }, () => {
-      if (state.mode !== 'archive') return;
-      exposureKey = null;
-      updateExposure(windGrids.get(state.scope));
+      if (state.mode === 'archive') updateExposure(windGrids.get(state.scope));
     }, 2);
     return;
   }
-  if (!grid) {
-    status.textContent = 'Waiting for modeled wind.';
+
+  const hour = Math.floor(windHour());
+  const stamp = replayTimestamp();
+  const bounds = map.getBounds();
+  // Include fires just offscreen if their modeled downwind area can reach the view.
+  const nearby = L.latLngBounds([bounds.getSouth() - .14, bounds.getWest() - .14],
+    [bounds.getNorth() + .14, bounds.getEast() + .14]);
+  const candidates = [];
+  for (const [id, { shape }] of mappedPerimeters) {
+    const fire = fires.get(id);
+    if (Date.parse(fire.outAt) <= stamp) continue;
+    const footprint = viewShape(shape.geometry);
+    if (footprint.bounds.intersects(nearby)) candidates.push({ fire, footprint });
+  }
+  const key = [grid, hour, ...candidates.map(({ footprint }) => footprint)];
+  if (sameItems(exposureKey, key)) return;
+  exposureKey = key;
+  if (exposureGrid !== grid || exposureHour !== hour) {
+    if (exposureGrid !== grid) windLayer.setExposure([]);
+    exposureResults.clear();
+    exposureGrid = grid;
+    exposureHour = hour;
+  }
+  if (!candidates.length) {
+    windLayer.setExposure([]);
+    status.textContent = 'No active fires with dated perimeters near this view.';
     return;
   }
-  const footprint = viewShape(evidence.shape.geometry);
-  if (!previous || previous[3] !== fire || !status.textContent.startsWith('Red arrows')) status.textContent = 'Updating downwind exposure…';
-  terrain.prepare(footprint.bounds).then(sample => {
-    if (key !== exposureKey || state.mode !== 'archive') return;
-    const exposed = downwindFootprint(footprint, terrain.size, sample, (lat, lon) => grid.sample(lat, lon, hour));
-    windLayer.setExposure(exposed);
-    status.textContent = exposed ?
-      'Red arrows · downwind from ' + fire.name : 'No downwind screening area in these conditions.';
-  }).catch(error => {
-    if (key === exposureKey) {
-      windLayer.setExposure(null);
-      status.textContent = 'Downwind terrain unavailable.';
+
+  if (!status.textContent.startsWith('Red arrows')) status.textContent = 'Updating downwind exposure…';
+  const windAt = (lat, lon) => grid.sample(lat, lon, hour);
+  const results = candidates.map(({ fire, footprint }) => {
+    if (!exposureResults.has(footprint)) {
+      const result = terrain.prepare(footprint.bounds)
+        .then(sample => downwindFootprint(footprint, terrain.size, sample, windAt))
+        .catch(error => {
+          console.warn('Downwind terrain for ' + fire.name + ': ' + error.message);
+          return null;
+        });
+      exposureResults.set(footprint, result);
     }
-    console.warn(error.message);
+    return exposureResults.get(footprint).then(area => area && { fire, area });
+  });
+  Promise.all(results).then(rows => {
+    if (key !== exposureKey || state.mode !== 'archive') return;
+    const screened = rows.filter(Boolean);
+    windLayer.setExposure(screened.map(({ area }) => area));
+    status.textContent = screened.length === 0 ? 'No downwind screening area in these conditions.' :
+      screened.length === 1 ? 'Red arrows · downwind from ' + screened[0].fire.name :
+        'Red arrows · downwind from ' + screened.length + ' mapped fires near this view';
   });
 }
 
@@ -1732,7 +1759,7 @@ function setMode(mode) {
     markerResolution = null;
     E('mapLabel').textContent = 'USGS TOPO · CURRENT BOISE AIRCRAFT';
     windLayer.set(null, 0);
-    windLayer.setExposure(null);
+    windLayer.setExposure([]);
     exposureKey = null;
     fireSurface.set(null, null, 0);
     armWindProbe(false);
