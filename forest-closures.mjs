@@ -36,7 +36,9 @@ const sources = [
         status: p.ClosureStatus, description: p.ClosureDescription, url: p.ClosureURLlink };
     }
   },
-  { id: 'dnrc', url: dnrc, where: '1=1', oid: 'OBJECTID', fields: '*',
+  { id: 'dnrc', url: dnrc, oid: 'OBJECTID',
+    where: "RestrictionType IS NOT NULL AND UPPER(RestrictionType) NOT LIKE '%NONE%' AND UPPER(RestrictionType) NOT LIKE '%NO RESTRICTION%'",
+    fields: 'OBJECTID,RestrictionType,JurisdictionalUnitName,AreaName,Restriction_Document',
     normalize(p) {
       const type = p.RestrictionType?.trim();
       if (!type || /none|no restriction/i.test(type)) return null;
