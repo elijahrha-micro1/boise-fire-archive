@@ -270,3 +270,12 @@ dialog::backdrop { background: #122a20a0; }
   .wind-legend { width: 172px; bottom: 57px; }
   .map-top .map-button { padding: 6px 7px; font-size: .74rem; }
 }
+
+.coverage-card { border-top: 0; border-bottom: 1px solid var(--line); }
+.key-closure { display: inline-block; width: 16px; border-top: 2px dashed #733b89; vertical-align: middle; margin-right: 3px; }
+.drought-breakdown { display: grid; gap: 4px; margin: 9px 0; font: .72rem/1.25 var(--mono); }
+.drought-breakdown div { display: grid; grid-template-columns: minmax(114px, 1.4fr) 1fr auto; align-items: center; gap: 6px; }
+.drought-breakdown dd { margin: 0; min-width: 42px; text-align: right; }
+.drought-breakdown span { display: inline-block; width: 9px; height: 9px; margin-right: 4px; border: 1px solid #3b352a55; }
+.drought-breakdown meter { width: 100%; height: .5rem; }
+.layers { max-height: calc(100% - 62px); overflow: auto; }

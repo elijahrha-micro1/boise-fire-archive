@@ -3,7 +3,7 @@ import { containsPoint, footprintOverlay, mapShape } from './fire-growth.js';
 import { downwindFootprint, spreadTerrain } from './spread.js';
 
 const E = id => document.getElementById(id);
-const archiveVersion = '2026-september-shifts';
+const archiveVersion = '2026-closures-and-drought';
 const waDnr = 'https://gis.dnr.wa.gov/site3/rest/services/Public_Wildfire/WADNR_PUBLIC_WD_WildFire_Data/MapServer/1';
 const nasaFeds = 'https://gis.earthdata.nasa.gov/portal/home/item.html?id=e2e14a2a640b404c903976b2fb4467f8';
 const fmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
@@ -139,6 +139,14 @@ let heatKey, exteriorHeat = [], interiorHeat = [], infraredHeat = [], markerReso
 const sameItems = (a, b) => a?.length === b.length && a.every((item, i) => item === b[i]);
 const coverageSets = {};
 const layers = {};
+const droughtClasses = [
+  ['No designation', '#e2e2d7'], ['D0 · Dry', '#d1ac25'], ['D1 · Moderate', '#c58a29'],
+  ['D2 · Severe', '#bb5c2b'], ['D3 · Extreme', '#a8382e'], ['D4 · Exceptional', '#762149']
+];
+let droughtWeeks;
+const droughtMaps = new Map();
+let archiveClosures, liveClosures, lastClosureCheck = 0;
+const closureBounds = new WeakMap();
 let smokeRenderer;
 
 const artwork = {
@@ -178,7 +186,7 @@ function sprite(role) {
 function syncLayers() {
   for (const input of inputs) {
     shown[input.dataset.layer] = input.checked;
-    input.disabled = state.mode === 'live' && input.dataset.layer !== 'aircraft';
+    input.disabled = state.mode === 'live' && !['aircraft', 'closures'].includes(input.dataset.layer);
   }
 }
 function choose(id, jump, zoom = true) {
@@ -210,6 +218,8 @@ function initMap() {
     failedTiles = 0;
     E('mapProblem').hidden = true;
   });
+  map.createPane('drought'); map.getPane('drought').style.zIndex = 304;
+  map.createPane('closures'); map.getPane('closures').style.zIndex = 346;
   map.createPane('modeledSmoke'); map.getPane('modeledSmoke').style.zIndex = 305;
   map.createPane('smoke'); map.getPane('smoke').style.zIndex = 310;
   smokeRenderer = L.svg({ pane: 'smoke' });
@@ -226,7 +236,7 @@ function initMap() {
   map.createPane('places'); map.getPane('places').style.zIndex = 605;
   map.createPane('aviation'); map.getPane('aviation').style.zIndex = 625;
   L.control.scale({ metric: false, maxWidth: 120 }).addTo(map);
-  for (const name of ['incidents', 'hotspots', 'perimeters', 'satellitePerimeters', 'irHeat', 'later', 'smoke', 'modeledSmoke', 'wind', 'crews', 'operations', 'aircraft', 'trails']) {
+  for (const name of ['incidents', 'hotspots', 'perimeters', 'satellitePerimeters', 'irHeat', 'later', 'smoke', 'modeledSmoke', 'wind', 'crews', 'operations', 'aircraft', 'trails', 'closures', 'drought']) {
     layers[name] = L.layerGroup().addTo(map);
   }
   region = L.geoJSON(archive.region, { interactive: false, style: { color: '#365d45', dashArray: '6 6', weight: 2, fill: false, opacity: .82 } }).addTo(map);
@@ -450,6 +460,136 @@ function renderStaticLayer(group, key, draw) {
   staticKeys.set(group, key);
   layers[group].clearLayers();
   draw();
+}
+
+function effectiveClosures(orders, stamp) {
+  return orders.filter(({ properties: p }) => p.start <= stamp && (p.end === null || stamp < p.end));
+}
+
+async function checkLiveClosures() {
+  if (state.mode !== 'live' || !shown.closures || Date.now() - lastClosureCheck < 15 * 60_000) return;
+  lastClosureCheck = Date.now();
+  try {
+    liveClosures = await load('/api/forest-closures');
+  } catch {
+    liveClosures = { ...liveClosures, stale: true };
+  }
+  if (state.mode === 'live') renderForestClosures();
+}
+
+function renderForestClosures() {
+  const visible = shown.closures;
+  E('closureCard').hidden = !visible;
+  E('closureKey').hidden = !visible;
+  if (!visible) {
+    renderStaticLayer('closures', [], () => {});
+    return;
+  }
+  const live = state.mode === 'live';
+  const view = live ? 'live' : state.view;
+  const status = E('closureStatus');
+  const sample = live ? liveClosures : archiveClosures;
+  const covered = live || !['oregon', 'washington'].includes(view);
+  if (live) void checkLiveClosures();
+  if (!live && covered) {
+    requestArchive('closures', '/data/forest-closures-2026.json', data => { archiveClosures = data; },
+      renderForestClosures, 1);
+  }
+  const rows = sample && covered ? effectiveClosures(sample.orders ?? [], live ? Date.now() : replayTimestamp())
+    .filter(row => {
+      if (view !== 'boise') return true;
+      if (!closureBounds.has(row)) closureBounds.set(row, L.geoJSON(row).getBounds());
+      return closureBounds.get(row).intersects(region.getBounds());
+    }) : [];
+  const text = !covered ? 'The Region 4 pilot covers Idaho and nearby forests.' :
+    !sample?.sampledAt ? (sample?.stale || archiveRequests.get('closures') === 'error' ?
+      'Forest Service closure data is unavailable.' : 'Loading Forest Service closures…') :
+      rows.length + (rows.length === 1 ? ' mapped order' : ' mapped orders') +
+      (live ? ' · ' + (sample.stale ? 'Saved snapshot ' : 'Feed checked ') +
+        fullDay.format(new Date(sample.sampledAt)) : ' · 2026 snapshot · coverage is partial');
+  if (status.textContent !== text) status.textContent = text;
+  renderStaticLayer('closures', [view, sample, ...rows], () => {
+    L.geoJSON(rows, {
+      pane: 'closures',
+      style: { color: '#733b89', weight: 2, opacity: .85, fillOpacity: .035, dashArray: '5 4' },
+      onEachFeature: ({ properties: p }, layer) => {
+        const range = fullDay.format(new Date(p.start)) + (p.end ? ' to ' + fullDay.format(new Date(p.end)) : ' onward');
+        const link = /^https:\/\//i.test(p.url) ? p.url : sample.source;
+        layer.bindPopup(popup(p.title, [p.forest, p.number].filter(Boolean).join(' · '),
+          [p.category, p.schedule].filter(Boolean).join(' · '), range, sourceLink('Forest Service order', link)));
+      }
+    }).addTo(layers.closures);
+  });
+}
+
+function renderDrought() {
+  const visible = state.mode === 'archive' && shown.drought;
+  E('droughtCard').hidden = !visible;
+  if (!visible) {
+    renderStaticLayer('drought', [], () => {});
+    return;
+  }
+  const status = E('droughtDate');
+  if (!droughtWeeks) {
+    status.textContent = archiveRequests.get('drought-weeks') === 'error' ?
+      'The drought archive could not load.' : 'Loading weekly drought maps…';
+    requestArchive('drought-weeks', '/data/drought-weeks.json', weeks => { droughtWeeks = weeks; }, renderDrought, 1);
+    return;
+  }
+  const stamp = replayTimestamp() / 1000;
+  const week = droughtWeeks[prefix(droughtWeeks, stamp, row => row.stamp) - 1];
+  if (!week) return;
+  const key = 'drought-' + week.valid;
+  requestArchive(key, '/data/' + key + '.json', data => { droughtMaps.set(key, data); }, renderDrought, 1);
+  const geometry = droughtMaps.get(key);
+  const view = state.view;
+  renderStaticLayer('drought', [geometry, view], () => {
+    if (!geometry) return;
+    L.geoJSON(geometry, {
+      pane: 'drought', interactive: false,
+      filter: ({ properties: p }) => p.zone === view || view === 'pnw' && p.zone !== 'boise',
+      style: ({ properties: p }) => {
+        const color = droughtClasses[p.level + 1][1];
+        return { color, fillColor: color, weight: .8, opacity: .55, fillOpacity: .21 };
+      }
+    }).addTo(layers.drought);
+  });
+  const source = E('droughtSource');
+  source.href = week.url;
+  source.hidden = false;
+  const heading = 'Released ' + displayDay(week.issued) + ' · data through ' + displayDay(week.valid) +
+    (archiveRequests.get(key) === 'error' ? ' · map unavailable' : '');
+  if (status.textContent !== heading) status.textContent = heading;
+  const rows = week[state.scope];
+  const row = rows[prefix(rows, stamp, entry => entry[0]) - 1];
+  const breakdown = E('droughtBreakdown');
+  const statsKey = view + ':' + key + ':' + (row?.[0] ?? 'empty');
+  if (breakdown.dataset.key === statsKey) return;
+  breakdown.dataset.key = statsKey;
+  const offset = ['idaho', 'oregon', 'washington'].indexOf(view) * 6;
+  const values = droughtClasses.map((_, i) => {
+    if (!row) return 0;
+    if (view === 'pnw') return row[1 + i] + row[7 + i] + row[13 + i];
+    return row[1 + Math.max(0, offset) + i];
+  });
+  const total = values.reduce((sum, value) => sum + value, 0);
+  breakdown.replaceChildren(...droughtClasses.map(([label, color], i) => {
+    const entry = document.createElement('div');
+    const name = document.createElement('dt');
+    const swatch = document.createElement('span');
+    swatch.style.backgroundColor = color;
+    name.append(swatch, label);
+    const bar = document.createElement('meter');
+    bar.max = total || 1;
+    bar.value = values[i];
+    bar.setAttribute('aria-hidden', 'true');
+    const value = document.createElement('dd');
+    value.textContent = values[i] > 0 && values[i] < .5 ? '<1' : acreage.format(values[i]);
+    entry.append(name, bar, value);
+    return entry;
+  }));
+  const note = E('droughtNote');
+  note.textContent = acreage.format(total) + ' acres newly mapped this week through replay time.';
 }
 
 function hmsTimestamp(text) {
@@ -1458,6 +1598,8 @@ async function changeScope(view) {
 
 function refresh() {
   syncLayers();
+  renderForestClosures();
+  renderDrought();
   if (state.mode === 'archive') {
     if (state.scope === 'pnw') ensureRegionalDate();
     else ensureAircraft(state.day);
@@ -1543,6 +1685,7 @@ function advanceReplay(frame) {
   replayFrame = requestAnimationFrame(advanceReplay);
 }
 async function fetchLive() {
+  void checkLiveClosures();
   E('statusBanner').textContent = 'Checking receiver feed…';
   try {
     state.live = await load('/api/live-aircraft');
