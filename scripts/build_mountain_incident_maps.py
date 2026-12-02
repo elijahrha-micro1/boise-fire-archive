@@ -37,7 +37,25 @@ INCIDENTS = {
         "BlackCanyon": "2026-UTMLF-005244", "Buckhorn": "2026-UTDRD-005252",
     }),
 }
-REFERENCES = {"AspenAcres": "aspen-acres", "SandCreek": "sand-creek", "Babylon": "babylon"}
+WEST_INCIDENTS = (
+    ("WY", "great_basin", {"Bare": "2026-WYBTF-002621", "KinkyCreek": "2026-WYBTF-002606"}),
+    ("WY", "rocky_mtn", {"CowCamp": "2026-WYWAX-000346", "Moonshine": "2026-WYHDD-000478",
+                        "WeiserKnoll": "2026-WYWBD-000294", "Lumin": "2026-WYSHX-000363"}),
+    ("NV", "great_basin", {"Hawk": "2026-NVTMFX-030739", "Calico": "2026-NVHTF-020624",
+                          "McConnell": "2026-NVWID-020620", "NewPass": "2026-NVCCD-030614",
+                          "Stallion": "2026-NVTMFX-030698", "Ward": "2026-NVHTF-040303",
+                          "Grapevine": "2026-NVELD-040106", "ParsnipPeak": "2026-NVELD-040135"}),
+    ("NV", "calif_n", {"S1Vya": "2026-CANOD-005304"}),
+    ("CA", "great_basin", {"Bug": "2026-NVCCD-030683"}),
+    ("CA", "calif_n", {"Biscar": "2026-CANOD-004474", "Chute": "2026-CANEU-020978",
+                       "Elephant": "2026-CATNF-001154", "Floriston": "2026-CANEU-029037",
+                       "Lucas": "2026-CALNU-016127", "MP18": "2026-CAHVT-000753", "Talbot": "2026-CATNF-001482"}),
+    ("CA", "calif_s", {"Dome": "2026-CAYNP-000100", "Gann": "2026-CATCU-011483",
+                       "Plaskett": "2026-CALPF-002475", "Rock": "2026-CABDU-011136", "Timber": "2026-CALPF-002271"}),
+)
+REFERENCES = {"AspenAcres": "aspen-acres", "SandCreek": "sand-creek", "Babylon": "babylon",
+              "Bare": "bare", "Moonshine": "moonshine", "Hawk": "hawk", "McConnell": "mcconnell",
+              "Biscar": "biscar", "Timber": "timber", "Plaskett": "plaskett", "Dome": "dome"}
 DIRECTORIES = {"AspenAcres": "Aspen%20Acres"}
 
 
@@ -68,7 +86,7 @@ def infrared(task):
             products = [name for name in files if re.fullmatch(r"\d{8}_\d{6}Z_.*HeatPerimeter\.kml", name, re.I)]
             products = sorted(products)[-1:]
         for name in products:
-            zone = ZoneInfo("America/Los_Angeles" if state == "OR" else "America/Boise")
+            zone = ZoneInfo("America/Los_Angeles" if state in ("OR", "CA", "NV") else "America/Boise")
             row = survey(ident, urljoin(path, name), slug, folder, files, zone=zone, limits=limits)
             if row:
                 row["perimeter"]["geometry"] = compact(row["perimeter"]["geometry"], .00005)
@@ -100,9 +118,9 @@ def operations(task, recognizer):
         return None
 
 
-def jobs(index, types, only=None):
+def jobs(index, types, groups, only=None):
     ir, ops = [], []
-    for state, (area, names) in INCIDENTS.items():
+    for state, area, names in groups:
         for slug, contract in names.items():
             if only and slug != only:
                 continue
@@ -130,17 +148,19 @@ def jobs(index, types, only=None):
     return ir, ops
 
 
-def collect(types, only=None):
-    fire_index = {row["identifier"]: row for row in read("mtn.json")["incidents"]}
-    ir_jobs, ops_jobs = jobs(fire_index, types, only)
+def collect(types, only=None, scope="mtn"):
+    groups = WEST_INCIDENTS if scope == "west" else [(state, *group) for state, group in INCIDENTS.items()]
+    codes = sorted({state for state, _, _ in groups})
+    fire_index = {row["identifier"]: row for row in read(f"{scope}.json")["incidents"]}
+    ir_jobs, ops_jobs = jobs(fire_index, types, groups, only)
     if "infrared" in types:
         print("Checking", len(ir_jobs), "incident infrared packages", flush=True)
         with ThreadPoolExecutor(max_workers=8) as pool:
             rows = sorted((row for row in pool.map(infrared, ir_jobs) if row), key=lambda pair: pair[1]["validFrom"])
-        for code in INCIDENTS:
+        for code in codes:
             for month in ("07", "08", "09"):
                 group = [row for state, row in rows if state == code and row["fileDay"][5:7] == month]
-                write(f"mtn-infrared-{code.lower()}-{month}.json", group)
+                write(f"{scope}-infrared-{code.lower()}-{month}.json", group)
             print(code, sum(state == code for state, _ in rows), "infrared products", flush=True)
     if "operations" in types:
         print("Checking", len(ops_jobs), "dated operations folders", flush=True)
@@ -164,9 +184,9 @@ def collect(types, only=None):
         rows = [row for _, row in shifts]
         if only:
             replacements = {row["incident"] for row in rows}
-            rows += [row for row in read("mtn-shifts.json") if row["incident"] not in replacements]
-        write("mtn-shifts.json", sorted(rows, key=lambda row: (row["day"], row["incident"])))
-        for code in INCIDENTS:
+            rows += [row for row in read(f"{scope}-shifts.json") if row["incident"] not in replacements]
+        write(f"{scope}-shifts.json", sorted(rows, key=lambda row: (row["day"], row["incident"])))
+        for code in codes:
             print(code, sum(task[0] == code for task, _ in shifts), "digitized shifts", flush=True)
 
 
@@ -188,5 +208,7 @@ if __name__ == "__main__":
     import sys
     if sys.argv[2:3] == ["oregon"]:
         collect_oregon()
+    elif len(sys.argv) > 3 and sys.argv[3] == "west":
+        collect(sys.argv[2:3], scope="west")
     else:
         collect(sys.argv[2:3] or ("infrared", "operations"), sys.argv[3] if len(sys.argv) > 3 else None)

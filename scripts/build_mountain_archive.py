@@ -16,6 +16,20 @@ from build_pnw_archive import collect as archive, state_bounds
 from build_wind_grid import build as wind
 
 CODES = ("CO", "MT", "UT")
+WEST_CODES = ("CA", "NV", "WY")
+WEST_STATIONS = {
+    "SAC": "Sacramento", "RDD": "Redding", "SFO": "San Francisco", "STS": "Santa Rosa",
+    "UKI": "Ukiah", "ACV": "Arcata", "CIC": "Chico", "RBL": "Red Bluff", "BLU": "Blue Canyon",
+    "FAT": "Fresno", "BFL": "Bakersfield", "BIH": "Bishop", "TVL": "South Lake Tahoe",
+    "MRY": "Monterey", "SBP": "San Luis Obispo", "SBA": "Santa Barbara", "SMX": "Santa Maria",
+    "LAX": "Los Angeles", "PMD": "Palmdale", "SAN": "San Diego", "TRM": "Thermal",
+    "DAG": "Daggett", "SCK": "Stockton", "RNO": "Reno", "MEV": "Minden", "NFL": "Fallon",
+    "WMC": "Winnemucca", "EKO": "Elko", "ELY": "Ely", "TPH": "Tonopah", "LAS": "Las Vegas",
+    "DRA": "Desert Rock", "P68": "Eureka", "CYS": "Cheyenne", "LAR": "Laramie",
+    "CPR": "Casper", "RKS": "Rock Springs", "RIW": "Riverton", "COD": "Cody",
+    "JAC": "Jackson Hole", "SHR": "Sheridan", "GCC": "Gillette", "BPI": "Big Piney",
+    "WRL": "Worland", "PNA": "Pinedale", "DGW": "Douglas",
+}
 STATIONS = {
     "BIL": "Billings", "BZN": "Bozeman", "HLN": "Helena", "MSO": "Missoula", "GTF": "Great Falls",
     "FCA": "Kalispell", "HVR": "Havre", "MLS": "Miles City", "SDY": "Sidney", "GDV": "Glendive",
@@ -28,35 +42,38 @@ STATIONS = {
 }
 
 
-def collect_aircraft():
-    _, region = state_bounds(codes=CODES)
+def collect_aircraft(scope, codes):
+    _, region = state_bounds(codes=codes)
     dates = DAYS[::7] + [AFTER_END]
 
-    def week(interval):
-        first, last = interval
+    def collect_interval(first, last):
         try:
-            result = aircraft(region, first, last, f"mtn-adsb-{first}-{last}.json")
-        except (OSError, ValueError) as exc:
+            return aircraft(region, first, last, f"{scope}-adsb-{first}-{last}.json")
+        except (OSError, ValueError):
             if (dt.date.fromisoformat(last) - dt.date.fromisoformat(first)).days <= 1:
                 raise
             mid = (dt.date.fromisoformat(first) + (dt.date.fromisoformat(last) - dt.date.fromisoformat(first)) // 2).isoformat()
-            print(f"{first}: retrying ADS-B in smaller chunks ({exc})", flush=True)
-            jobs = [(a, b) for a, b in zip([first, mid], [mid, last])]
-            rows = [aircraft(region, a, b, f"mtn-adsb-{a}-{b}.json") for a, b in jobs]
-            days = {day: tracks for row in rows for day, tracks in row["days"].items()}
-            result = dict(days=days, coverage={**rows[0]["coverage"],
-                "archiveDays": list(days), "nonemptyDays": [day for day in days if days[day]],
-                "aircraft": len({track["registration"] for tracks in days.values() for track in tracks}),
-                "observations": sum(row["coverage"]["observations"] for row in rows)})
-        write(f"mtn-air-{first}.json", result)
+            return merge_tracks([collect_interval(first, mid), collect_interval(mid, last)])
+
+    def merge_tracks(rows):
+        days = {day: tracks for row in rows for day, tracks in row["days"].items()}
+        return dict(days=days, coverage={**rows[0]["coverage"],
+            "archiveDays": list(days), "nonemptyDays": [day for day in days if days[day]],
+            "aircraft": len({track["registration"] for tracks in days.values() for track in tracks}),
+            "observations": sum(row["coverage"]["observations"] for row in rows)})
+
+    def week(interval):
+        first, last = interval
+        result = collect_interval(first, last)
+        write(f"{scope}-air-{first}.json", result)
         print(first, result["coverage"]["observations"], "positions", flush=True)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(week, zip(dates, dates[1:])))
 
 
-def collect_reports():
-    data = read("mtn.json")
+def collect_reports(scope):
+    data = read(f"{scope}.json")
     fires = {row["id"]: row for row in data["incidents"]}
     reports = []
     days = []
@@ -68,23 +85,23 @@ def collect_reports():
                     reports.append(dict(row, id=ident))
     data["reports"] = sorted(reports, key=lambda row: (row["day"], row["id"]))
     data["coverage"].update(reportDates=sorted(days), matchedReports=len(reports))
-    write("mtn.json", data)
+    write(f"{scope}.json", data)
     print(len(reports), "matched ground resource reports")
 
 
-def collect_weather():
+def collect_weather(scope):
     from build_archive import modeled_weather
-    data = read("mtn.json")
+    data = read(f"{scope}.json")
     targets = [(station["id"], station["name"], station["location"]) for station in data["stations"]]
     scenarios = {"Aspen Acres", "Ferris", "Gold Mountain", "Elk", "Sand Creek", "Bobcat Lakes", "Skillet",
                  "Babylon", "Cottonwood", "Widemouth 2", "Rocky Canyon"}
     targets.extend((fire["id"], fire["name"], fire["location"]) for fire in data["incidents"]
-                   if fire["name"] in scenarios and fire["perimeterVersions"])
+                   if fire["perimeterVersions"] and (fire["name"] in scenarios or (scope == "west" and (fire.get("acres") or 0) >= 8000)))
 
     def collect_site(entry):
         ident, name, (lon, lat) = entry
         try:
-            source = modeled_weather(name, lat, lon, "mtn-weather-" + ident)
+            source = modeled_weather(name, lat, lon, scope + "-weather-" + ident)
             if len(source["hourly"]["time"]) != 24 * len(DAYS):
                 raise ValueError("Incomplete hours")
             return source
@@ -94,46 +111,48 @@ def collect_weather():
 
     with ThreadPoolExecutor(max_workers=4) as workers:
         rows = [row for row in workers.map(collect_site, targets) if row]
-    write("mtn-weather.json", rows)
+    write(f"{scope}-weather.json", rows)
     print(len(rows), "modeled weather locations")
 
 
 def build_live_metadata():
     roster = {}
-    for name in [*data_names("mtn-air-*.json"), *data_names("pnw-air-*.json"), "aircraft.json"]:
+    for name in [*data_names("west-air-*.json"), *data_names("mtn-air-*.json"), *data_names("pnw-air-*.json"), "aircraft.json"]:
         for rows in read(name)["days"].values():
             for track in rows:
                 roster[track["registration"].upper()] = {key: track[key] for key in ("registration", "model", "operator", "role")}
     write("aircraft-roster.json", sorted(roster.values(), key=lambda row: row["registration"]))
-    regions = [feature for scope in ("pnw", "mtn") for feature in read(f"{scope}.json")["region"]["features"]]
+    regions = [feature for scope in ("pnw", "mtn", "west") if data_names(f"{scope}.json") for feature in read(f"{scope}.json")["region"]["features"]]
     write("live-regions.json", {"type": "FeatureCollection", "features": regions})
 
 
 if __name__ == "__main__":
     product = sys.argv[2]
+    scope = sys.argv[3] if len(sys.argv) > 3 else "mtn"
+    codes, stations = (WEST_CODES, WEST_STATIONS) if scope == "west" else (CODES, STATIONS)
     if product == "archive":
-        archive("mtn", CODES, STATIONS)
+        archive(scope, codes, stations)
     elif product == "aircraft":
-        collect_aircraft()
+        collect_aircraft(scope, codes)
     elif product == "wind":
-        wind("mtn")
+        wind(scope)
     elif product == "weather":
-        collect_weather()
+        collect_weather(scope)
     elif product == "reports":
-        collect_reports()
+        collect_reports(scope)
     elif product == "live":
         build_live_metadata()
     elif product == "smoke":
-        smoke("mtn", [-116.25, 36.75, -101.85, 49.25])
+        smoke(scope, [-124.75, 32.35, -103.75, 45.25] if scope == "west" else [-116.25, 36.75, -101.85, 49.25])
     elif product == "satellite":
-        satellite("mtn", CODES)
+        satellite(scope, codes)
     elif product == "terrain":
-        terrain("mtn")
+        terrain(scope)
     elif product == "growth":
-        states, _ = state_bounds(include_land_area=True, codes=CODES)
+        states, _ = state_bounds(include_land_area=True, codes=codes)
         zones = [(name, project(geom, EQUAL_AREA), land) for name, geom, land in states]
-        surveys = [row for name in data_names("mtn-infrared-*.json") for row in read(name)]
-        growth("mtn", read("mtn.json"), surveys, zones)
-        drought("mtn", CODES)
+        surveys = [row for name in data_names(f"{scope}-infrared-*.json") for row in read(name)]
+        growth(scope, read(f"{scope}.json"), surveys, zones)
+        drought(scope, codes)
     else:
         raise ValueError(f"Unknown product {product}")

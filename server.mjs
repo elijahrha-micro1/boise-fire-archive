@@ -67,7 +67,20 @@ const areas = {
   washington: [47.37, -120.55, 235],
   colorado: [39.00, -105.55, 225],
   montana: [46.90, -109.70, 250],
-  utah: [39.33, -111.70, 205]
+  utah: [39.33, -111.70, 205],
+  wyoming: [43.00, -107.55, 225],
+  nevada: [38.62, -116.70, 250],
+  california: [37.40, -119.84, 250],
+};
+const regionalReceivers = {
+  california: ['california', 'california-north', 'california-south'],
+  nevada: ['nevada', 'nevada-north', 'nevada-south'],
+};
+const receivers = { ...areas,
+  'california-north': [40.25, -122.10, 220],
+  'california-south': [34.15, -117.80, 220],
+  'nevada-north': [40.45, -116.72, 200],
+  'nevada-south': [36.85, -115.95, 200],
 };
 const feedHosts = [
   { name: 'adsb.fi', base: 'https://opendata.adsb.fi/api/v3/lat' },
@@ -135,7 +148,7 @@ async function live(name) {
   if (!liveCaches.has(name)) liveCaches.set(name, { lastAttempt: 0, retryAt: new Map(), failure: false });
   const cache = liveCaches.get(name);
   if (!cache.pending && Date.now() - cache.lastAttempt >= interval) {
-    cache.pending = refreshLive(areas[name], cache).finally(() => { cache.pending = null; });
+    cache.pending = refreshLive(receivers[name], cache).finally(() => { cache.pending = null; });
   }
   await cache.pending;
   const freshEnough = cache.sample && Date.now() - Date.parse(cache.sample.sampledAt) < 2 * interval;
@@ -149,8 +162,8 @@ async function live(name) {
   };
 }
 
-async function liveAll() {
-  const names = Object.keys(areas).filter(name => name !== 'boise');
+async function liveSelection(area, states) {
+  const names = states.flatMap(name => regionalReceivers[name] ?? [name]);
   const results = [];
   for (let i = 0; i < names.length; i += 3) {
     results.push(...await Promise.all(names.slice(i, i + 3).map(live)));
@@ -162,7 +175,7 @@ async function liveAll() {
     }
   }
   return {
-    area: 'all',
+    area,
     available: results.some(result => result.available),
     stale: results.some(result => !result.available || result.stale),
     sampledAt: results.map(result => result.sampledAt).filter(Boolean).sort().at(-1) ?? null,
@@ -213,17 +226,20 @@ createServer(async (req, res) => {
   try {
     const request = new URL(req.url, 'http://localhost');
     const url = decodeURIComponent(request.pathname);
-    if (url === '/api/health') return sendJson(req, res, { status: 'ok', archive: '2026-07–09', region: 'Idaho, Oregon, Washington, Colorado, Montana, and Utah' });
+    if (url === '/api/health') return sendJson(req, res, { status: 'ok', archive: '2026-07–09', region: 'Idaho, Oregon, Washington, Colorado, Montana, Utah, Wyoming, Nevada, and California' });
     if (url === '/api/live-aircraft') {
       const area = request.searchParams.get('area') || 'boise';
-      if (area === 'all') return sendJson(req, res, await liveAll());
-      if (!Object.hasOwn(areas, area)) return sendJson(req, res, { error: 'Unknown aircraft coverage area' }, 400);
-      return sendJson(req, res, await live(area));
+      const states = area === 'all' ? Object.keys(areas).filter(name => name !== 'boise') : [...new Set(area.split(','))];
+      if (states.some(name => !Object.hasOwn(areas, name)) || (states.length > 1 && states.includes('boise'))) {
+        return sendJson(req, res, { error: 'Unknown aircraft coverage area' }, 400);
+      }
+      if (states.length === 1 && !Object.hasOwn(regionalReceivers, states[0])) return sendJson(req, res, await live(states[0]));
+      return sendJson(req, res, await liveSelection(area, states));
     }
     if (url === '/api/forest-closures') return sendJson(req, res, await forestClosures());
     if (url !== '/' && url !== '/app.js' && url !== '/wind.js' && url !== '/fire-growth.js' && url !== '/spread.js' && url !== '/styles.css' &&
-        !/^\/data\/(archive|aircraft|aircraft-roster|live-regions|ops-map|pnw|mtn|mtn-wind|mtn-weather|mtn-fire-growth|mtn-shifts|mtn-spread-terrain|mtn-satellite-perimeters|mtn-hms-0[789]|mtn-infrared-(?:co|mt|ut)-0[789]|mtn-(?:modeled-smoke-(?:0[789]|10)|drought-(?:weeks|2026-(?:06|07|08|09)-\d{2}))|boise-wind|pnw-wind|boise-fire-growth|pnw-fire-growth|regional-shifts|regional-infrared|oregon-infrared|regional-weather|satellite-perimeters|spread-terrain|wa-dnr-incidents|forest-closures-2026|drought-weeks|drought-2026-(?:06|07|08|09)-\d{2}|washington-(infrared|supplement)-0[789]|pnw-hms-0[789]|pnw-modeled-smoke-(?:0[789]|10)|(?:pnw|mtn)-air-2026-0[789]-\d{2})\.json$/.test(url) &&
-        !/^\/data\/ops-(claremont|crooked|kaiser-canyon|coleman-creek|aspen-acres|sand-creek|babylon)-2026-0[789]-\d{2}-(ground|aviation)\.webp$/.test(url)) {
+        !/^\/data\/(archive|aircraft|aircraft-roster|live-regions|ops-map|pnw|mtn|west|(?:mtn|west)-(?:wind|weather|fire-growth|shifts|spread-terrain|satellite-perimeters|hms-0[789]|modeled-smoke-(?:0[789]|10)|drought-(?:weeks|2026-(?:06|07|08|09)-\d{2}))|mtn-infrared-(?:co|mt|ut)-0[789]|west-infrared-(?:ca|nv|wy)-0[789]|boise-wind|pnw-wind|boise-fire-growth|pnw-fire-growth|regional-shifts|regional-infrared|oregon-infrared|regional-weather|satellite-perimeters|spread-terrain|wa-dnr-incidents|forest-closures-2026|drought-weeks|drought-2026-(?:06|07|08|09)-\d{2}|washington-(infrared|supplement)-0[789]|pnw-hms-0[789]|pnw-modeled-smoke-(?:0[789]|10)|(?:pnw|mtn|west)-air-2026-0[789]-\d{2})\.json$/.test(url) &&
+        !/^\/data\/ops-(claremont|crooked|kaiser-canyon|coleman-creek|aspen-acres|sand-creek|babylon|bare|moonshine|hawk|mcconnell|biscar|timber|plaskett|dome)-2026-0[789]-\d{2}-(ground|aviation)\.webp$/.test(url)) {
       res.writeHead(404).end('File not found');
       return;
     }

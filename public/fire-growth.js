@@ -1,4 +1,5 @@
-const polygons = geometry => geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
+const polygons = geometry => geometry.type === 'Polygon' ?
+  (geometry.coordinates.length ? [geometry.coordinates] : []) : geometry.coordinates;
 
 export function mapShape(geometry) {
   const bounds = L.latLngBounds([]);
@@ -37,7 +38,7 @@ export function footprintOverlay(map, pane) {
   let dpr;
   let data, options, width, height, bounds, segments = [], pieceCount = 0, lastFrame;
   let worldSize, offsetX, offsetY, resizeFrame;
-  let scarData, scarCount, heatDirty = true, clippedExtents;
+  let scarData, scarCount, heatDirty = true, clippedExtents, coveragePath;
 
   function projectedPath({ geometry }) {
     const cached = projected.get(geometry);
@@ -177,16 +178,23 @@ export function footprintOverlay(map, pane) {
     if (lastFrame === key) return;
     lastFrame = key;
     surface.clearRect(0, 0, width, height);
+    surface.save();
+    if (coveragePath) {
+      setWorldTransform(surface);
+      surface.clip(coveragePath, 'evenodd');
+      surface.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
     if (options.scar && pieceCount > 0) {
       drawScar();
       surface.drawImage(scar.canvas, 0, 0, width, height);
     }
     for (const [i, row] of segments.entries()) paintMask(row, phases[i]);
-    if (!options.hot.length && !options.infrared.length) return;
-    if (heatDirty) drawHeat();
-    surface.globalAlpha = .56;
-    surface.drawImage(active, 0, 0, width, height);
-    surface.globalAlpha = 1;
+    if (options.hot.length || options.infrared.length) {
+      if (heatDirty) drawHeat();
+      surface.globalAlpha = .56;
+      surface.drawImage(active, 0, 0, width, height);
+    }
+    surface.restore();
   }
 
   function setSegments() {
@@ -232,6 +240,11 @@ export function footprintOverlay(map, pane) {
     set(nextData, nextOptions, count) {
       if (!options || !nextOptions || options.hot !== nextOptions.hot || options.infrared !== nextOptions.infrared) {
         heatDirty = true;
+      }
+      if (options?.coverage !== nextOptions?.coverage) {
+        coveragePath = nextOptions?.coverage ? new Path2D() : null;
+        for (const shape of nextOptions?.coverage ?? []) coveragePath.addPath(projectedPath(shape));
+        lastFrame = null;
       }
       options = nextOptions;
       if (data !== nextData) masks.clear();

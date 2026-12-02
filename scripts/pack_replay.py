@@ -5,7 +5,7 @@ from gzip import compress
 from build_archive import OUT
 
 names = ["oregon-infrared.json", "pnw-fire-growth.json", "satellite-perimeters.json"]
-names.extend(path.name for path in OUT.glob("mtn*.json"))
+names.extend(path.name for prefix in ("mtn", "west") for path in OUT.glob(f"{prefix}*.json"))
 
 for name in sorted(names):
     source = OUT / name
