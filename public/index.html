@@ -28,15 +28,17 @@
         <button id="archiveMode" aria-pressed="true">Archive replay</button>
         <button id="liveMode" aria-pressed="false"><span class="live-dot"></span> Live aircraft</button>
       </div>
-      <div class="scope-control">
-        <label for="mapScope">Coverage</label>
-        <select id="mapScope" disabled>
-          <option value="boise">Boise area</option><option value="all">All areas</option><option value="pnw">Pacific Northwest</option>
-          <option value="idaho">Idaho</option><option value="oregon">Oregon</option><option value="washington">Washington</option>
-          <option value="mtn">Rocky Mountains</option><option value="colorado">Colorado</option>
-          <option value="montana">Montana</option><option value="utah">Utah</option>
-        </select>
-      </div>
+      <details class="scope-control" id="coverageMenu">
+        <summary id="coverageSummary">Coverage <span id="coverageLabel">Boise area</span></summary>
+        <fieldset id="coverageOptions" disabled>
+          <legend class="visually-hidden">Map coverage</legend>
+          <div class="coverage-actions">
+            <button id="allStates" type="button">Select all states</button>
+            <button id="boiseArea" type="button" aria-pressed="true">Boise area</button>
+          </div>
+          <div id="stateToggles" class="state-toggles"></div>
+        </fieldset>
+      </details>
       <div id="statusBanner" class="status-banner" role="status">Loading archive…</div>
     </section>
     <section id="landAreaCard" class="land-area" aria-label="Share of land in mapped fire footprints">
@@ -207,9 +209,9 @@
     <div class="dialog-head"><div><div class="section-label">About the archive</div><h2 id="sourceTitle">Sources and coverage</h2></div><button id="closeSources" class="map-button" aria-label="Close sources">×</button></div>
     <div class="dialog-body">
       <p id="archiveSummary"></p>
-      <p class="source-links"><a href="https://github.com/elijahrha-micro1/boise-fire-archive/blob/main/COVERAGE.md" target="_blank" rel="noopener">Six-state layer checklist ↗</a></p>
+      <p class="source-links"><a href="https://github.com/elijahrha-micro1/boise-fire-archive/blob/main/COVERAGE.md" target="_blank" rel="noopener">Nine-state layer checklist ↗</a></p>
       <h3>Fire and terrain</h3>
-      <p>The replay covers July 1 through September 30, 2026. Choose All areas to see the six states together, or select Boise, a region, or an individual state. State views open on a documented incident and use the same regional map layers. All replay times use Boise time (MDT). The replay selects the latest dated survey available for the moment shown. The archive can omit local responses.</p>
+      <p>The replay covers July 1 through September 30, 2026. Open Coverage to toggle individual states, select all nine, or return to the Boise area. The selected states follow you between replay and live aircraft. All replay times use Boise time (MDT). The replay selects the latest dated survey available for the moment shown. The archive can omit local responses.</p>
       <p>Between surveys no more than seven days apart, estimated growth advances outward into the areas shown by the next dated map. Gray keeps all previously mapped land visible, including places a later map leaves out. This is an estimated scar layer. Unburned areas and missed heat can occur inside mapped perimeters. The land-area counter clips and combines dated footprints to count each acre once.</p>
       <p class="source-links"><a target="_blank" rel="noopener" href="https://www.nifc.gov/fire-information/maps">NIFC / WFIGS ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Claremont/IR/" target="_blank" rel="noopener">Claremont IR ↗</a><a href="https://ftp.wildfire.gov/public/incident_specific_maps/great_basin/2026/2026_Crooked/IR/" target="_blank" rel="noopener">Crooked IR ↗</a><a href="https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.html" target="_blank" rel="noopener">Census place labels ↗</a><a target="_blank" rel="noopener" href="https://www.usgs.gov/faqs/what-are-base-map-services-or-urls-used-national-map">USGS National Map ↗</a></p>
       <h3>Ground operations</h3>
@@ -221,7 +223,7 @@
       <p>The U.S. Drought Monitor layer changes at the Thursday 8:30 AM Eastern release. The acreage breakdown assigns each newly mapped footprint to the drought categories published when that footprint first appeared, starting with the replay season. It clips and measures land in an equal-area projection and excludes satellite-only outlines and estimated growth.</p>
       <p class="source-links"><a href="https://apps.fs.usda.gov/fsgisx02/rest/services/r04/R04_Alerts_And_Closures_01/MapServer/0" target="_blank" rel="noopener">Forest closure feed ↗</a><a href="https://droughtmonitor.unl.edu/About/WhatistheUSDM.aspx" target="_blank" rel="noopener">U.S. Drought Monitor ↗</a></p>
       <h3>Aircraft</h3>
-      <p>Aircraft roles are inferred from registrations, types, operators, and tanker-like callsigns. Flight lead and mission assignments require separate evidence. The Claremont pair N406BT and N418BT are both FAA-registered Canadair CL-215T scoopers. Replay moves between fixes up to 90 seconds apart. The dashed portion is estimated from the two timestamps. After a longer gap begins, a faded last fix can remain for up to 30 seconds. Spray illustrates proximity to a mapped perimeter. Actual drops require separate documentation. Live aircraft can be viewed within 50 miles of Boise or around any of the six states. The fire, weather, and shift records are fixed to the archive dates.</p>
+      <p>Aircraft roles are inferred from registrations, types, operators, and tanker-like callsigns. Flight lead and mission assignments require separate evidence. The Claremont pair N406BT and N418BT are both FAA-registered Canadair CL-215T scoopers. Replay moves between fixes up to 90 seconds apart. The dashed portion is estimated from the two timestamps. After a longer gap begins, a faded last fix can remain for up to 30 seconds. Spray illustrates proximity to a mapped perimeter. Actual drops require separate documentation. Live aircraft can be viewed within 50 miles of Boise or around any of the nine states. The fire, weather, and shift records are fixed to the archive dates.</p>
       <p class="source-links"><a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=QXYuEyjfc18">July 23 Claremont water operations ↗</a><a href="https://www.nwcg.gov/publications/pms505" target="_blank" rel="noopener">NWCG lead and flight roles ↗</a><a target="_blank" rel="noopener" href="https://www.adsb.lol/docs/open-data/historical">adsb.lol archive ↗</a><a target="_blank" rel="noopener" href="https://adsb.exposed/">ADSB Exposed ↗</a><a target="_blank" rel="noopener" href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0 ↗</a><a href="/data/aircraft.json" download>Aircraft data ↓</a><a href="https://adsb.fi/" target="_blank" rel="noopener">adsb.fi live feed ↗</a></p>
       <h3>Smoke, heat, and wind</h3>
       <p>Dashed amber outlines fill some gaps in dated agency mapping using NASA FEDS detections. They expire within 24 hours or when a substantially overlapping agency footprint becomes available. They do not count toward burned acreage. Aircraft tracks alone do not establish a fire location.</p>
