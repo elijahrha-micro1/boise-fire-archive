@@ -1,6 +1,6 @@
 # Boise Fire Archive
 
-A public wildfire replay for July 1 through September 30, 2026 across Idaho, Oregon, Washington, Colorado, Montana, and Utah. The opening view is Claremont on July 23 at 3:33 PM MDT. Choose All areas under Coverage for one view of the six states, or select a region or state. See the [six-state layer checklist](COVERAGE.md) for archive counts and gaps. All views use Boise local time. The speed menu includes 360× and a 90-second full-season playback through September 30.
+A public wildfire replay for July 1 through September 30, 2026 across Idaho, Oregon, Washington, Colorado, Montana, Utah, Wyoming, Nevada, and California. The opening view is Claremont on July 23 at 3:33 PM MDT. Use Coverage to toggle any mix of states, select all nine, or return to the Boise area. Shared URLs accept a comma-separated list, such as `?view=california,nevada`. See the [nine-state layer checklist](COVERAGE.md) for archive counts and gaps. All views use Boise local time. The speed menu includes 360× and a 90-second full-season playback through September 30.
 
 ## Run and deploy
 
@@ -10,7 +10,7 @@ Node.js 22 or newer. No npm dependencies or credentials are required for the che
 node server.mjs
 ```
 
-Open [localhost:4182](http://localhost:4182). Set `PORT` to override the default. The included [Render Blueprint](render.yaml) defines a free Node web service, with `npm run check`, `npm start`, and `/api/health`. Live aircraft offers the 50-mile Boise view, each state’s receiver search, and an All areas view. The combined view keeps the newest received position per airframe. State searches can include nearby border areas and availability varies with receiver coverage. It is requested on demand from [adsb.fi](https://adsb.fi/) or [adsb.lol](https://www.adsb.lol/docs/open-data/api) and cached for five minutes. Live mode also checks public-land closures. Fire, smoke, weather, and shift layers are dated replay data. The archive remains usable during a live feed outage.
+Open [localhost:4182](http://localhost:4182). Set `PORT` to override the default. The included [Render Blueprint](render.yaml) defines a free Node web service, with `npm run check`, `npm start`, and `/api/health`. Live aircraft uses the same state toggles and retains the newest received position per airframe when receiver searches overlap. State searches can include nearby border areas and availability varies with receiver coverage. It is requested on demand from [adsb.fi](https://adsb.fi/) or [adsb.lol](https://www.adsb.lol/docs/open-data/api) and cached for five minutes. Live mode also checks public-land closures. Fire, smoke, weather, and shift layers are dated replay data. The archive remains usable during a live feed outage.
 
 ## Data and interpretation
 

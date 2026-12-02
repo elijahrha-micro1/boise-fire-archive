@@ -6,4 +6,5 @@ node_modules/
 
 # The regional archive variants are checked in as compressed JSON.
 /public/data/mtn*.json
+/public/data/west*.json
 /public/data/oregon-infrared.json

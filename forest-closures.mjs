@@ -10,7 +10,7 @@ const seasonEnd = Date.parse('2026-10-01T06:00:00Z');
 const datedOrders = "ClosureStartDate IS NOT NULL AND (ClosureEndDate >= TIMESTAMP '2026-07-01 06:00:00' OR (ClosureEndDate IS NULL AND ClosureStatus='Active'))";
 
 const sources = [
-  { id: 'r4', url: r4, where: '1=1', bounds: '-117.25,36.85,-108.8,49.05', oid: 'objectid',
+  { id: 'r4', url: r4, where: '1=1', bounds: '-125,32.4,-103.8,49.05', oid: 'objectid',
     fields: 'objectid,forestname,ordername,ordernum,ordertype,temporaltype,startdate,enddate,rescinddate,signeddate,hyperlink',
     normalize(p) {
       const end = Math.min(p.enddate ?? Infinity, p.rescinddate ?? Infinity);
@@ -109,7 +109,7 @@ async function capture(file, historical) {
     const seen = new Set(sample.orders.map(row => row.properties.id));
     for (const row of previous.orders) {
       const id = row.properties.provider ? row.properties.id : 'r4:' + row.properties.id;
-      if (!seen.has(id)) sample.orders.push({ ...row, properties: { ...row.properties, id, provider: 'r4', source: r4 } });
+      if (!seen.has(id)) sample.orders.push({ ...row, properties: { ...row.properties, id, provider: row.properties.provider || 'r4', source: row.properties.source || r4 } });
     }
   }
   if (JSON.stringify(previous?.orders) === JSON.stringify(sample.orders)) return;
